@@ -70,6 +70,45 @@ export function toDate(v) {
   if (m) return iso(2018 + (m[1] === '元' ? 1 : +m[1]), +m[2], +m[3]);
   return null;
 }
+// 「令和8年11月分」「2026年11月分」→ '2026-11'
+export function toMonth(v) {
+  const s = String(v ?? '').normalize('NFKC').replace(/\s/g, '');
+  let m = s.match(/(\d{4})年(\d{1,2})月分/);
+  if (m && +m[2] >= 1 && +m[2] <= 12) return `${m[1]}-${m[2].padStart(2, '0')}`;
+  m = s.match(/(?:令和|R)(\d{1,2}|元)年(\d{1,2})月分/i);
+  if (m && +m[2] >= 1 && +m[2] <= 12) return `${2018 + (m[1] === '元' ? 1 : +m[1])}-${m[2].padStart(2, '0')}`;
+  return null;
+}
+
+// 顧問先の締め日・支給日の決まり（例：末日締め・翌月25日支給）
+export const PAY_RULE_DEFAULT = { closeDay: '末日', payMonth: '翌月', payDay: '25' };
+export const payRuleOf = (client = {}) => ({
+  closeDay: client.closeDay || PAY_RULE_DEFAULT.closeDay,
+  payMonth: client.payMonth || PAY_RULE_DEFAULT.payMonth,
+  payDay: client.payDay || PAY_RULE_DEFAULT.payDay,
+});
+export const payRuleLabel = (r) => `${r.closeDay === '末日' ? '末日' : `${r.closeDay}日`}締め・${r.payMonth}${r.payDay === '末日' ? '末日' : `${r.payDay}日`}支給`;
+const addMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`; };
+const dayOf = (ym, day) => { const [y, m] = ym.split('-').map(Number); const last = new Date(y, m, 0).getDate(); return `${ym}-${String(day === '末日' ? last : Math.min(Number(day), last)).padStart(2, '0')}`; };
+
+// 「○月分」と顧問先の決まりから、空欄の支給日・締日を入れる（給与のみ。入れたときは注意に書く）
+export function applyPayRule(doc, rule) {
+  if (!doc || doc.kind === 'bonus') return doc;
+  const off = rule.payMonth === '翌月' ? 1 : 0;
+  const label = payRuleLabel(rule);
+  doc.warnings = doc.warnings || [];
+  if (!doc.payDate && doc.month) {
+    doc.payDate = dayOf(addMonth(doc.month, off), rule.payDay);
+    if (!doc.closingDate) doc.closingDate = dayOf(doc.month, rule.closeDay);
+    doc.warnings = doc.warnings.filter((w) => !w.startsWith('支給日が'));
+    doc.warnings.unshift(`資料に支給日の記載がないため、「${Number(doc.month.slice(5))}月分」と顧問先の登録（${label}）から、支給日を${doc.payDate}、締日を${doc.closingDate}としました。違う場合は直してください`);
+  } else if (doc.payDate && !doc.closingDate) {
+    doc.closingDate = dayOf(addMonth(doc.payDate.slice(0, 7), -off), rule.closeDay);
+    doc.warnings.push(`締日は顧問先の登録（${label}）から${doc.closingDate}としました`);
+  }
+  return doc;
+}
+
 const iso = (y, mo, d) => (mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}` : null);
 
 const transpose = (g) => {
@@ -179,8 +218,9 @@ export function parsePayrollGrid(grid, sheetName = '') {
   const payDate = near(/支給日|支払日/);
   const closingDate = near(/締/);
   const kind = all.some((s) => /賞与|ボーナス/.test(s)) && !emps.some((e) => e.earnings.some((x) => x.type === 'basic')) ? 'bonus' : 'salary';
+  const month = [sheetName, ...all].map(toMonth).find(Boolean) ?? null;
   if (!payDate) warnings.push('支給日が見つかりませんでした。確認画面で入力してください');
-  return { payDate, closingDate, kind, employees: emps.filter((e) => e.earnings.length || e.grossTotal || e.netPay), warnings };
+  return { payDate, closingDate, month, kind, employees: emps.filter((e) => e.earnings.length || e.grossTotal || e.netPay), warnings };
 }
 
 // 複数のシート・ファイルの結果をまとめる
@@ -190,6 +230,7 @@ export function mergeDocs(docs) {
   return {
     payDate: ok.find((d) => d.payDate)?.payDate ?? null,
     closingDate: ok.find((d) => d.closingDate)?.closingDate ?? null,
+    month: ok.find((d) => d.month)?.month ?? null,
     kind: ok[0].kind,
     employees: ok.flatMap((d) => d.employees),
     warnings: [...new Set(ok.flatMap((d) => d.warnings).filter((w) => !(w.startsWith('支給日が') && ok.some((d) => d.payDate))))],

@@ -4,7 +4,7 @@ import { verify, STATUS, TAX_TABLES, ROUNDING } from './calc.js';
 import RATES from '../data/rates.js';
 import { readWithAI, toSlip, describeSend } from './reader.js';
 import { normName, parseEmployeeCsv, mergeEmployees, parseCsv } from './importer.js';
-import { parsePayrollGrid, mergeDocs, sheetToGrid } from './sheet.js';
+import { parsePayrollGrid, mergeDocs, sheetToGrid, applyPayRule, payRuleOf } from './sheet.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -14,7 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
-const APP_VERSION = '2026-12-04 第8版';
+const APP_VERSION = '2026-12-04 第9版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -48,7 +48,7 @@ $('#aiBtn').addEventListener('click', async () => {
     try {
       const doc = await readSheetsLocally(files);
       if (doc) {
-        current = doc; current.source = 'local';
+        current = applyPayRule(doc, payRuleOf(curClient())); current.source = 'local';
         $('#readMsg').textContent = `読み取り完了：${doc.employees.length}名分（この端末内で読み取りました）。内容を資料と見比べてください。`;
         renderConfirm();
         return;
@@ -71,7 +71,7 @@ $('#aiBtn').addEventListener('click', async () => {
   $('#readMsg').textContent = 'AIが読み取り中です（30秒～2分ほどかかります）…';
   try {
     const doc = await readWithAI({ apiKey: DB().settings.apiKey, model: DB().settings.model, files, clientName: curClient().name });
-    current = doc;
+    current = applyPayRule(doc, payRuleOf(curClient()));
     $('#readMsg').textContent = `読み取り完了：${doc.employees.length}名分。内容を確認してください。`;
     renderConfirm();
   } catch (err) {
@@ -127,7 +127,8 @@ function renderConfirm() {
   $('#empCards').innerHTML = current.employees.map((e, i) => {
     const m = c.employees.find((x) => normName(x.name) === normName(e.name));
     const hist = m ? prevSalary(c, m, current.payDate) : null;
-    return `<div class="emp" data-i="${i}">
+    return `<details class="emp" data-i="${i}" ${e.open ? 'open' : ''}>
+      <summary>${empSummary(e, !m)}</summary>
       <h3><input class="e-name" value="${esc(e.name)}" placeholder="従業員名"><button class="del-emp" type="button">削除</button></h3>
       ${m ? '' : `<div class="warn">従業員マスタに未登録の名前です。「顧問先・従業員」で登録すると検算できる項目が増えます。</div>`}
       <div class="grid3">
@@ -155,10 +156,27 @@ function renderConfirm() {
         <label class="check"><input type="checkbox" class="e-prevNone" ${e.prevNone ? 'checked' : ''}>前月の給与支払なし</label>
         <label>今年度の賞与累計（標準賞与額）<input class="e-ytd" inputmode="numeric" value="${e.ytd ?? ''}"></label>
       </div>
-    </div>`;
+    </details>`;
   }).join('');
   $('#step2').scrollIntoView({ behavior: 'smooth' });
 }
+// 折りたたんだときに見える1行（氏名・総支給・控除合計・差引支給）
+function empSummary(e, unknown) {
+  const y = (v) => (v === null || v === undefined || v === '' ? '—' : `${yen(v)}円`);
+  return `<b class="s-name">${esc(e.name || '（名前なし）')}</b>${unknown ? '<span class="err">マスタ未登録</span>' : ''}<span class="muted">総支給 ${y(e.grossTotal)}／控除 ${y(e.deductionTotal)}／差引 ${y(e.netPay)}</span>`;
+}
+$('#empCards').addEventListener('change', (ev) => {
+  const card = ev.target.closest('.emp'); if (!card) return;
+  const v = (cls) => toInt(card.querySelector(cls).value);
+  const e = { name: card.querySelector('.e-name').value.trim(), grossTotal: v('.e-grossTotal'), deductionTotal: v('.e-deductionTotal'), netPay: v('.e-netPay') };
+  card.querySelector('summary').innerHTML = empSummary(e, !curClient().employees.some((x) => normName(x.name) === normName(e.name)));
+});
+$('#openAllBtn').addEventListener('click', () => {
+  const cards = [...document.querySelectorAll('#empCards .emp')];
+  const open = !cards.every((d) => d.open);
+  cards.forEach((d) => { d.open = open; });
+  $('#openAllBtn').textContent = open ? 'すべて閉じる' : 'すべて開く';
+});
 const earnRow = (x) => `<tr><td><input class="x-name" value="${esc(x.name)}"></td><td><select class="x-type">${TYPES.map(([v, l]) => `<option value="${v}" ${x.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td><td><input class="x-amount" inputmode="numeric" value="${x.amount ?? ''}"></td><td><button type="button" class="del-row">×</button></td></tr>`;
 const othRow = (x) => `<tr><td><input class="x-name" value="${esc(x.name)}"></td><td><input class="x-amount" inputmode="numeric" value="${x.amount ?? ''}"></td><td><button type="button" class="del-row">×</button></td></tr>`;
 
@@ -169,7 +187,7 @@ $('#empCards').addEventListener('click', (e) => {
   if (t.classList.contains('add-oth')) t.previousElementSibling.querySelector('tbody').insertAdjacentHTML('beforeend', othRow({ name: '', amount: null }));
   if (t.classList.contains('del-emp')) { collectConfirm(); current.employees.splice(Number(t.closest('.emp').dataset.i), 1); renderConfirm(); }
 });
-$('#addEmpBtn').addEventListener('click', () => { collectConfirm(); current.employees.push(blankEmp()); renderConfirm(); });
+$('#addEmpBtn').addEventListener('click', () => { collectConfirm(); current.employees.push({ ...blankEmp(), open: true }); renderConfirm(); });
 $('#kind').addEventListener('change', () => document.querySelectorAll('.bonus-only').forEach((x) => { x.hidden = $('#kind').value !== 'bonus'; }));
 
 // 確認画面の入力内容を current に戻す
@@ -184,7 +202,7 @@ function collectConfirm() {
       earnings: [...card.querySelectorAll('.earn tr')].map((tr) => ({ name: tr.querySelector('.x-name').value.trim(), type: tr.querySelector('.x-type').value, amount: toInt(tr.querySelector('.x-amount').value) })).filter((x) => x.name || x.amount !== null),
       otherDeductions: [...card.querySelectorAll('.oth tr')].map((tr) => ({ name: tr.querySelector('.x-name').value.trim(), amount: toInt(tr.querySelector('.x-amount').value) })).filter((x) => x.amount !== null),
       grossTotal: toInt(v('.e-grossTotal')), deductionTotal: toInt(v('.e-deductionTotal')), netPay: toInt(v('.e-netPay')),
-      prev: toInt(v('.e-prev')), prevNone: card.querySelector('.e-prevNone')?.checked, ytd: toInt(v('.e-ytd')),
+      prev: toInt(v('.e-prev')), prevNone: card.querySelector('.e-prevNone')?.checked, ytd: toInt(v('.e-ytd')), open: card.open,
     };
     for (const [k] of DED) e[k] = toInt(v(`.e-${k}`));
     return e;
@@ -333,6 +351,9 @@ function renderMaster() {
     <label>顧問先名<input name="name" value="${esc(c.name)}" required></label>
     <label>都道府県（協会けんぽ支部）<select name="prefecture">${PREFS.map((p) => `<option ${p === c.prefecture ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
     <label>健康保険<select name="kenpo"><option value="kyokai" ${c.kenpo === 'kyokai' ? 'selected' : ''}>協会けんぽ（料率で計算）</option><option value="fixed" ${c.kenpo === 'fixed' ? 'selected' : ''}>国保組合等（定額・従業員ごとに登録）</option></select></label>
+    <label>締め日<select name="closeDay">${['末日', ...Array.from({ length: 28 }, (_, i) => String(i + 1))].map((d) => `<option value="${d}" ${d === payRuleOf(c).closeDay ? 'selected' : ''}>${d === '末日' ? '末日' : `${d}日`}締め</option>`).join('')}</select></label>
+    <label>支給日<span class="row"><select name="payMonth">${['翌月', '当月'].map((m) => `<option ${m === payRuleOf(c).payMonth ? 'selected' : ''}>${m}</option>`).join('')}</select><select name="payDay">${[...Array.from({ length: 31 }, (_, i) => String(i + 1)), '末日'].map((d) => `<option value="${d}" ${d === payRuleOf(c).payDay ? 'selected' : ''}>${d === '末日' ? '末日' : `${d}日`}支給</option>`).join('')}</select></span></label>
+    <p class="muted full">資料に支給日がなく「11月分」などの記載だけのときは、この締め日・支給日から支給日を入れます（確認画面で直せます）。</p>
     <label>社会保険料の徴収<select name="shahoTiming"><option ${c.shahoTiming === '翌月' ? 'selected' : ''}>翌月</option><option ${c.shahoTiming === '当月' ? 'selected' : ''}>当月</option></select></label>
     <label>雇用保険の事業区分<select name="koyoType">${Object.keys(RATES.koyo).map((k) => `<option ${k === c.koyoType ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
     <label>社会保険の端数処理（本人負担分）<select name="shahoRounding">${ROUNDING.map((m) => `<option ${m === (c.shahoRounding || '法定') ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
@@ -377,7 +398,7 @@ $('#empCsv').addEventListener('change', async (ev) => {
 });
 $('#newClientBtn').addEventListener('click', async () => {
   const name = prompt('顧問先名'); if (!name) return;
-  const c = { id: uid(), name, prefecture: '北海道', kenpo: 'kyokai', shahoTiming: '翌月', koyoType: '一般', memo: '', employees: [] };
+  const c = { id: uid(), name, prefecture: '北海道', kenpo: 'kyokai', shahoTiming: '翌月', koyoType: '一般', closeDay: '末日', payMonth: '翌月', payDay: '25', memo: '', employees: [] };
   DB().clients.push(c); await store.save(); renderClientSelects(); $('#mClientSel').value = c.id; renderMaster();
 });
 $('#clientForm').addEventListener('submit', async (e) => {

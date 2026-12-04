@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
-import { parsePayrollGrid, sheetToGrid, toDate, toYen, toHoursVal } from '../app/js/sheet.js';
+import { parsePayrollGrid, sheetToGrid, toDate, toYen, toHoursVal, toMonth, applyPayRule, payRuleOf } from '../app/js/sheet.js';
 import { parseCsv } from '../app/js/importer.js';
 
 // 従業員が「列」に並ぶ一覧表
@@ -116,4 +116,20 @@ test('合計欄が空欄の表：各項目を合計して入れる／時間と�
   assert.equal(b.hours, 150.5);
   assert.ok(d.warnings.some((w) => w.includes('空欄だったため')));
   assert.ok(!d.warnings.some((w) => w.includes('2回')));
+});
+
+test('支給日がなく「○月分」だけの表：顧問先の締め日・支給日から入れる', () => {
+  assert.equal(toMonth('令和8年11月分'), '2026-11');
+  assert.equal(toMonth('2026年12月分 給与'), '2026-12');
+  const d = parsePayrollGrid([['氏名', '架空一郎'], ['基本給', '200,000'], ['総支給額', '200,000']], '令和8年11月分');
+  assert.equal(d.month, '2026-11');
+  applyPayRule(d, payRuleOf({})); // 登録がなければ 末日締め・翌月25日支給
+  assert.deepEqual([d.payDate, d.closingDate], ['2026-12-25', '2026-11-30']);
+  assert.ok(d.warnings[0].includes('末日締め・翌月25日支給'));
+  assert.ok(!d.warnings.some((w) => w.startsWith('支給日が見つかり')));
+  // 支給日だけ分かっているとき：締日を入れる（20日締め・当月末日支給）
+  const e = applyPayRule({ kind: 'salary', payDate: '2027-02-28', closingDate: null, warnings: [] }, payRuleOf({ closeDay: '20', payMonth: '当月', payDay: '末日' }));
+  assert.equal(e.closingDate, '2027-02-20');
+  // 賞与には使わない
+  assert.equal(applyPayRule({ kind: 'bonus', payDate: null, month: '2026-12', warnings: [] }, payRuleOf({})).payDate, null);
 });
