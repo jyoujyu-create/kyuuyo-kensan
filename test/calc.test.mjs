@@ -121,6 +121,27 @@ test('検算: 介護込みで健康保険を表示する明細も「正常」', 
   assert.equal(r.status, 'ok', JSON.stringify(r.checks.filter((c) => c.status !== 'ok'), null, 1));
 });
 
+test('検算: 健康保険料に支援金を含めた明細は「要修正」（支援金は別に控除）', () => {
+  const s = goodSlip();
+  s.deductions.health = 14392 + 322; // 支援金を健保に含めている
+  s.deductions.support = null;
+  const r = verify(client, emp, s);
+  const h = r.checks.find((c) => c.key === 'health');
+  assert.equal(h.status, 'fix');
+  assert.equal(h.expected, 14392);
+  assert.match(h.basis, /健康保険料率 10\.28%/);
+  assert.doesNotMatch(h.basis, /支援金 0/);
+});
+
+test('検算: 基本給は検算しない', () => {
+  const s = goodSlip();
+  s.earnings[0].amount = 240000; s.grossTotal = 258000; // 登録の基本給と違っても判定しない
+  s.deductionTotal = goodSlip().deductionTotal; s.netPay = 258000 - s.deductionTotal;
+  const r = verify(client, emp, s);
+  assert.equal(r.checks.find((c) => c.key === 'basic'), undefined);
+  assert.equal(r.checks.find((c) => c.key === 'gross').status, 'ok');
+});
+
 test('検算: 支援金の控除漏れ・源泉税の誤りは「要修正」で差額を出す', () => {
   const s = goodSlip();
   s.deductions.support = 0;

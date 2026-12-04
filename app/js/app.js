@@ -14,7 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
-const APP_VERSION = '2026-12-04 第5版';
+const APP_VERSION = '2026-12-04 第6版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -355,7 +355,6 @@ function missingOf(e) {
   if (!e.taxColumn) m.push('甲欄・乙欄');
   if (e.taxColumn === '甲' && (e.dependents === null || e.dependents === undefined)) m.push('扶養人数');
   if (e.residentTaxOther === null || e.residentTaxOther === undefined) m.push('住民税');
-  if (e.payType === 'hourly' ? !e.hourlyWage : !e.baseSalary) m.push(e.payType === 'hourly' ? '時給' : '基本給');
   return m;
 }
 
@@ -371,7 +370,7 @@ $('#empCsv').addEventListener('change', async (ev) => {
     const r = mergeEmployees(c.employees, employees, uid);
     await store.save();
     renderMaster();
-    $('#importMsg').innerHTML = `<p>${r.added}名を追加、${r.updated}名を更新しました。標準報酬月額・社会保険／雇用保険の加入・基本給・住民税は各従業員の「編集」で入力してください。</p>`
+    $('#importMsg').innerHTML = `<p>${r.added}名を追加、${r.updated}名を更新しました。標準報酬月額・社会保険／雇用保険の加入・住民税は各従業員の「編集」で入力してください。</p>`
       + warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('');
   } catch (err) { $('#importMsg').innerHTML = `<p class="err">${esc(err.message)}</p>`; }
   ev.target.value = '';

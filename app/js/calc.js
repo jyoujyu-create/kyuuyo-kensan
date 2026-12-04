@@ -141,25 +141,8 @@ export function verify(client, emp, slip, ctx = {}) {
   const payYear = Number(slip.payDate.slice(0, 4));
   const earnings = slip.earnings || [];
 
-  // ---- 1. 支給項目 ----
+  // ---- 1. 支給項目 ----（基本給・時給×時間は検算しません。登録した固定手当だけ照合）
   if (!isBonus) {
-    const basic = earnings.find((e) => e.type === 'basic');
-    if (emp.payType === 'hourly' || (isNum(slip.hours) && isNum(slip.hourlyWage))) {
-      const wage = isNum(slip.hourlyWage) ? slip.hourlyWage : emp.hourlyWage;
-      if (isNum(slip.hourlyWage) && isNum(emp.hourlyWage) && slip.hourlyWage !== emp.hourlyWage) {
-        add({ key: 'wage', label: '時給', status: 'check', actual: slip.hourlyWage, expected: emp.hourlyWage, diff: emp.hourlyWage - slip.hourlyWage, basis: `登録時給 ${fmt(emp.hourlyWage)}円と資料の時給が違います。昇給等があれば登録を更新してください。` });
-      }
-      if (!isNum(wage) || !isNum(slip.hours)) {
-        judge('basic', '基本給（時給×時間）', basic?.amount, null, '', { unknownReason: '時給または勤務時間が不明のため計算できません。' });
-      } else {
-        const raw = wage * slip.hours;
-        const cands = [Math.floor(raw), Math.round(raw), Math.ceil(raw)];
-        const exp = basic && cands.includes(basic.amount) ? basic.amount : Math.round(raw);
-        judge('basic', '基本給（時給×時間）', basic?.amount, exp, `時給 ${fmt(wage)}円 × ${slip.hours}時間 = ${raw.toLocaleString('ja-JP')}円${raw % 1 ? '（円未満の端数処理は会社の規程によります）' : ''}`);
-      }
-    } else if (basic) {
-      judge('basic', '基本給', basic.amount, isNum(emp.baseSalary) ? emp.baseSalary : null, `登録されている基本給 ${fmt(emp.baseSalary)}円と照合（欠勤控除・日割・昇給がある場合は要確認になります）`, { soft: true, unknownReason: '基本給が登録されていません。' });
-    }
     for (const fa of emp.fixedAllowances || []) {
       const hit = earnings.find((e) => e.name === fa.name);
       judge(`allow:${fa.name}`, fa.name, hit?.amount ?? null, fa.amount, `登録されている${fa.name} ${fmt(fa.amount)}円と照合`, { soft: true });
@@ -244,25 +227,26 @@ export function verify(client, emp, slip, ctx = {}) {
         const s = supOn ? shareRound(stdH, sup.rate, 2, sr) : 0;
         const careUnknown = !ageKnown;
         const careSeparate = isNum(D.care);
-        // 資料の健康保険グループ（健保＋介護＋支援金）の合計が、いずれかの正しい端数処理と一致すれば正常
-        const slipGroup = sum([D.health, D.care, D.support]);
-        const okGroups = [h + c + s, hc + s, shareRound(stdH, kr.health + (careOn ? kr.care : 0) + (supOn ? sup.rate : 0), 2, sr)];
+        // 健康保険料に子ども・子育て支援金は含めない（支援金は別に検算）。
+        // 介護保険料は、別欄でも健康保険料に含めても正常（健保＋介護の合計で判定）
+        const slipGroup = sum([D.health, D.care]);
+        const okGroups = [h + c, hc];
         const groupOk = !careUnknown && okGroups.includes(slipGroup) && isNum(D.health);
-        const rateNote = `${siLabel}／${client.prefecture} 健康保険料率 ${pct(kr.health)}${careOn ? `・介護 ${pct(kr.care)}` : ''}${supOn ? `・支援金 ${pct(sup.rate)}` : ''}（労使折半、端数は${roundNote(sr)}）`;
+        const rateNote = `${siLabel}／${client.prefecture} 健康保険料率 ${pct(kr.health)}${careOn ? `・介護 ${pct(kr.care)}` : ''}（労使折半、端数は${roundNote(sr)}）`;
         const healthExp = careSeparate || !careOn ? h : hc;
         exp.health = healthExp; exp.care = careSeparate ? c : 0; exp.support = s;
         if (groupOk) {
-          // 合計で一致：表示の分け方（介護込み・支援金込み）の違いは正常
-          exp.health = D.health; exp.care = isNum(D.care) ? D.care : 0; exp.support = isNum(D.support) ? D.support : 0;
-          judge('health', careSeparate || !careOn ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, D.health, `${baseNote} × ${rateNote}。計算値：健保 ${exact(stdH, kr.health)}${careOn ? `／介護 ${exact(stdH, kr.care)}` : ''}${supOn ? `／支援金 ${exact(stdH, sup.rate)}` : ''}`);
+          // 合計で一致：介護保険料を別欄にするか健康保険料に含めるかの違いは正常
+          exp.health = D.health; exp.care = isNum(D.care) ? D.care : 0;
+          judge('health', careSeparate || !careOn ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, D.health, `${baseNote} × ${rateNote}。計算値：健保 ${exact(stdH, kr.health)}${careOn ? `／介護 ${exact(stdH, kr.care)}` : ''}（支援金は含みません）`);
           if (careSeparate) judge('care', '介護保険料', D.care, D.care, '健康保険料との合計で一致しています。');
-          if (supOn || isNum(D.support)) judge('support', '子ども・子育て支援金', D.support ?? 0, D.support ?? 0, isNum(D.support) ? '健康保険料との合計で一致しています。' : '健康保険料に含めて控除されています（合計で一致）。');
         } else {
           judge('health', careSeparate || !careOn ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, careUnknown ? null : healthExp,
             `${baseNote} × ${careSeparate || !careOn ? pct(kr.health) : pct(kr.health + kr.care)} ÷ 2 = ${exact(stdH, careSeparate || !careOn ? kr.health : kr.health + kr.care)}円 → ${fmt(healthExp)}円（${rateNote}）`, { unknownReason: noAge, alts: altsOf(stdH, careSeparate || !careOn ? kr.health : kr.health + kr.care, 2, sr) });
           if (careSeparate || careUnknown) judge('care', '介護保険料', D.care, careUnknown ? null : c, careOn ? `${baseNote} × ${pct(kr.care)} ÷ 2 = ${exact(stdH, kr.care)}円 → ${fmt(c)}円` : '40歳未満または65歳以上のため介護保険料はかかりません。', { unknownReason: noAge, alts: careOn ? altsOf(stdH, kr.care, 2, sr) : null });
-          judge('support', '子ども・子育て支援金', D.support, s, supOn ? `${baseNote} × ${pct(sup.rate)} ÷ 2 = ${exact(stdH, sup.rate)}円 → ${fmt(s)}円（令和8年4月分から）` : `${siLabel}は支援金の対象外です（令和8年4月分から）。`, { alts: supOn ? altsOf(stdH, sup.rate, 2, sr) : null });
         }
+        // 子ども・子育て支援金（健康保険料とは別に検算）
+        judge('support', '子ども・子育て支援金', D.support, s, supOn ? `${baseNote} × ${pct(sup.rate)} ÷ 2 = ${exact(stdH, sup.rate)}円 → ${fmt(s)}円（令和8年4月分から）` : `${siLabel}は支援金の対象外です（令和8年4月分から）。`, { alts: supOn ? altsOf(stdH, sup.rate, 2, sr) : null });
       }
     }
 
