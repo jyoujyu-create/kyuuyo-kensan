@@ -31,23 +31,37 @@ export function emptyDb() {
 }
 
 // 起動時に読み込む（なければ初期データ）
+// 戻り値：保存済みのデータがあれば true
 export function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    db = d && Array.isArray(d.clients) ? d : emptyDb();
-  } catch { db = emptyDb(); }
+    if (d && Array.isArray(d.clients)) { db = d; return true; }
+  } catch { /* 読めなければ初期データ */ }
+  db = emptyDb();
+  return false;
 }
 
 export async function save() {
+  db.settings.changedAt = new Date().toISOString();
   localStorage.setItem(KEY, JSON.stringify(db));
 }
 
 // バックアップ（Google Driveに保存して別端末で読み込めます）
-export const exportBackup = () => JSON.stringify(db);
+export function exportBackup() {
+  const text = JSON.stringify(db);
+  db.settings.lastBackupAt = new Date().toISOString();
+  localStorage.setItem(KEY, JSON.stringify(db));
+  return text;
+}
+// 登録内容を変えたあと、まだバックアップしていなければ true
+export const needsBackup = () => !!db.settings.changedAt && (!db.settings.lastBackupAt || db.settings.lastBackupAt < db.settings.changedAt);
 
 export async function importBackup(text) {
   const d = JSON.parse(text);
   if (!d || !Array.isArray(d.clients)) throw new Error('バックアップファイルではありません');
   db = d;
+  db.settings ||= {};
   await save();
+  db.settings.lastBackupAt = db.settings.changedAt; // 読み込んだ直後はバックアップと同じ内容
+  localStorage.setItem(KEY, JSON.stringify(db));
 }

@@ -14,6 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
+const APP_VERSION = '2026-12-04 第3版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -23,7 +24,7 @@ document.querySelectorAll('nav button[data-view]').forEach((b) => b.addEventList
 function showView(v) {
   for (const x of ['check', 'master', 'settings']) $(`#view-${x}`).hidden = x !== v;
   document.querySelectorAll('nav button[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  if (v === 'master') renderMaster();
+  if (v === 'master') { renderMaster(); $('#backupReminder').hidden = !store.needsBackup(); }
   if (v === 'settings') renderSettings();
   if (v === 'check') renderClientSelects();
 }
@@ -454,6 +455,9 @@ $('#empForm').addEventListener('click', async (ev) => {
 
 // ---------- 設定 ----------
 function renderSettings() {
+  $('#appVersion').textContent = APP_VERSION;
+  const lb = DB().settings.lastBackupAt;
+  $('#backupBtn').title = lb ? `最後のバックアップ：${new Date(lb).toLocaleString('ja-JP')}` : '';
   $('#apiKey').value = DB().settings.apiKey || '';
   $('#model').value = DB().settings.model || '';
   const lines = [];
@@ -477,13 +481,25 @@ $('#backupBtn').addEventListener('click', async () => {
 $('#importFile').addEventListener('change', async (e) => {
   const f = e.target.files[0]; if (!f) return;
   if (!confirm('今の登録内容をバックアップの内容で置き換えます。よろしいですか？')) return;
-  try { await store.importBackup(await f.text()); renderSettings(); renderClientSelects(); $('#settingsMsg').textContent = '読み込みました。'; }
+  try { await store.importBackup(await f.text()); renderSettings(); renderClientSelects(); document.querySelector('#restoreHint')?.remove(); $('#settingsMsg').textContent = '読み込みました。'; }
   catch { $('#settingsMsg').textContent = '読み込めませんでした（バックアップファイルではありません）。'; }
 });
 
+$('#updateBtn').addEventListener('click', async () => {
+  $('#settingsMsg').textContent = '最新版を確認しています…';
+  try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch { /* オフラインなど */ }
+  location.reload();
+});
+
 // ---------- 起動 ----------
-store.load();
+const hadData = store.load();
 showView('check');
+// 登録データがない時（初めて・アイコンを入れ直した時など）は、バックアップからの復元を案内
+if (!hadData) {
+  document.querySelector('main').insertAdjacentHTML('afterbegin',
+    '<div class="warn" id="restoreHint">この端末には登録データがありません。以前にバックアップを保存していれば、<button type="button" id="goRestore">バックアップから戻す</button>で元に戻せます。初めて使う場合はそのまま始めてください。</div>');
+  $('#goRestore').addEventListener('click', () => { $('#restoreHint').remove(); showView('settings'); $('#importFile').click(); });
+}
 // 登録データがブラウザに勝手に消されないようにお願いする
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 // iPhoneのSafariで開いている時は、ホーム画面への追加を案内（Safariとホーム画面のアプリはデータが別々のため）

@@ -71,6 +71,7 @@
 
   <!-- 顧問先・従業員 -->
   <section id="view-master" hidden>
+    <div id="backupReminder" class="warn" hidden>登録内容を変更したあと、まだバックアップを保存していません。万一に備えて「設定 →<b>バックアップを保存</b>」でGoogle Driveに保存してください。</div>
     <div class="card">
       <h2>顧問先</h2>
       <div class="row"><select id="mClientSel"></select><button id="newClientBtn">＋ 顧問先を追加</button></div>
@@ -105,6 +106,12 @@
         <button id="backupBtn">バックアップを保存</button>
         <label class="file inline">バックアップを読み込む<input type="file" id="importFile" accept=".kyuuyo,.json,application/json"></label>
       </div>
+    </div>
+    <div class="card">
+      <h2>アプリの更新</h2>
+      <p class="muted">今のバージョン：<span id="appVersion"></span></p>
+      <button id="updateBtn">最新版にする（登録データはそのまま）</button>
+      <p class="warn">iPhoneでは、<b>ホーム画面のアイコンを削除しないでください</b>。アイコンを削除すると、顧問先・従業員の登録データも一緒に消えます。更新はこのボタンか、アプリを閉じて開き直すだけで行われます。</p>
     </div>
     <div class="card">
       <h2>料率・税額表</h2>
