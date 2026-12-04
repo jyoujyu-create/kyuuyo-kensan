@@ -14,7 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
-const APP_VERSION = '2026-12-04 第3版';
+const APP_VERSION = '2026-12-04 第4版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -509,4 +509,10 @@ if (isIOS && !standalone) {
   document.querySelector('main').insertAdjacentHTML('afterbegin',
     '<div class="warn">iPhoneでは、下の共有ボタン →「ホーム画面に追加」をして、<b>ホーム画面の「給与検算」から開いてください</b>。Safariで開いた時とホーム画面から開いた時では、登録データが別々に保存されます。</div>');
 }
-if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
+  // 新しい版に切り替わったら1回だけ読み直す（登録データはそのまま）
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+}
