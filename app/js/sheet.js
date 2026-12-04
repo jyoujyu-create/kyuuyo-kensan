@@ -10,6 +10,8 @@ const RULES = [
   [/カナ|フリガナ|ふりがな/, 'skip'],
   [/^(氏名|名前|社員名|従業員名|社員氏名|従業員氏名)$/, 'name'],
   [/(時間外|残業|深夜|休日|休出).*(単価|時間|時数)|単価.*(時間外|残業)/, 'skip'],
+  [/端数調整/, 'adjust'],
+  [/^分$|^勤務分$|^分数$/, 'minutes'],
   [/社員(No|番号|コード)|コード|部門|所属|課税|社保合計|社会保険計|社会保険料計|保険料計|端数|累計|日数|回数|年末調整|扶養|等級|標準報酬|前月|有給|生年月日|入社/, 'skip'],
   [/差引|手取|振込|実支給|支払額/, 'netPay'],
   [/控除(合計|計|額計|総額)|控除額合計|総控除/, 'deductionTotal'],
@@ -111,14 +113,19 @@ export function parsePayrollGrid(grid, sheetName = '') {
 
   const emps = cols.map((j) => ({ name: t[nameRow][j].replace(/\s+/g, '　'), hours: null, hourlyWage: null, earnings: [], grossTotal: null, health: null, care: null, support: null, pension: null, employment: null, incomeTax: null, residentTax: null, otherDeductions: [], deductionTotal: null, netPay: null }));
   const seen = new Set(), unknownRows = [], ignored = [];
-  let section = 'pre';
+  let section = 'pre', stopped = false;
+  const minutes = emps.map(() => null);
   for (let r = 0; r < t.length; r++) {
     if (r === nameRow) continue;
     const label = t[r][L];
     const kind = classify(label);
     if (!kind) continue;
     const name = clean(label);
-    const vals = cols.map((j) => t[r][j]);
+    const vals = cols.map((j) => t[r][j] ?? '');
+    // 「＜端数調整＞」などの見出しより下は、計算用の補助欄なので読まない（時給・時間・分は読む）
+    if (kind === 'adjust') { if (!vals.some((v) => v !== '')) stopped = true; else ignored.push(name); continue; }
+    if (kind === 'minutes') { vals.forEach((v, i) => { const m = toYen(v); if (m != null) minutes[i] = m; }); continue; }
+    if (stopped && !['hours', 'hourlyWage'].includes(kind)) { if (vals.some((v) => toYen(v))) ignored.push(name); continue; }
     if (kind === 'skip') { if (vals.some((v) => toYen(v))) ignored.push(name); continue; }
     if (kind.startsWith('e:')) section = 'earn';
     if (kind === 'grossTotal') section = 'ded';
@@ -151,6 +158,18 @@ export function parsePayrollGrid(grid, sheetName = '') {
       }
     });
   }
+  // 勤務時間が「時間」と「分」の2行に分かれている場合
+  emps.forEach((e, i) => { if (minutes[i] != null) e.hours = (e.hours ?? 0) + minutes[i] / 60; });
+
+  // 総支給・控除合計・差引支給が空欄なら、表の各項目を合計して入れる（推測ではなく表の数字の合計）
+  const filled = new Set();
+  for (const e of emps) {
+    if (!e.earnings.length) continue;
+    if (e.grossTotal == null) { e.grossTotal = e.earnings.reduce((a, x) => a + x.amount, 0); filled.add('総支給'); }
+    if (e.deductionTotal == null) { e.deductionTotal = DED_KEYS.reduce((a, k) => a + (e[k] ?? 0), 0) + e.otherDeductions.reduce((a, x) => a + x.amount, 0); filled.add('控除合計'); }
+    if (e.netPay == null) { e.netPay = e.grossTotal - e.deductionTotal; filled.add('差引支給'); }
+  }
+  if (filled.size) warnings.push(`表の「${[...filled].join('」「')}」が空欄だったため、表の各項目を合計して入れました。元の給与明細の金額と同じか確認してください`);
   warnings.push(...unknownRows);
   if (ignored.length) warnings.push(`読み込まなかった行：${[...new Set(ignored)].join('、')}`);
 

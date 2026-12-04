@@ -87,3 +87,33 @@ test('日付・金額・時間の書き方', () => {
   assert.equal(toYen('¥12,000'), 12000);
   assert.equal(toHoursVal('135時間38分').toFixed(4), '135.6333');
 });
+
+test('合計欄が空欄の表：各項目を合計して入れる／時間と分の2行／端数調整欄は読まない', () => {
+  const g = [
+    ['令和8年11月分'],
+    ['氏名', '架空一郎', '架空花子', '', '合計'],
+    ['基本給', '200,000', '150,000', '0'],
+    ['職務手当', '10,000', '0'],
+    ['欠勤減額', '0', '0'],
+    ['総支給'],
+    ['健康保険', '10,000', ''],
+    ['雇用保険', '1,050', '750'],
+    ['所得税', '3,000', '2,000'],
+    ['住民税', '5,000', ''],
+    ['控除合計'],
+    ['差引支給'],
+    ['時給', '', '1,000'],
+    ['時間', '', '150'],
+    ['分', '', '30'],
+    ['＜端数調整＞'],
+    ['雇用保険', '1,050.0', '750.9'],
+  ];
+  const d = parsePayrollGrid(g);
+  const [a, b] = d.employees;
+  assert.deepEqual([a.grossTotal, a.deductionTotal, a.netPay], [210000, 19050, 190950]);
+  assert.deepEqual([b.grossTotal, b.deductionTotal, b.netPay], [150000, 2750, 147250]);
+  assert.equal(b.employment, 750); // 端数調整欄の750.9は読まない
+  assert.equal(b.hours, 150.5);
+  assert.ok(d.warnings.some((w) => w.includes('空欄だったため')));
+  assert.ok(!d.warnings.some((w) => w.includes('2回')));
+});
