@@ -1,0 +1,39 @@
+# GitHubにアップロードすると自動で動きます：
+#   1. 公式資料との照合テスト（npm test）を実行
+#   2. 合格したら app フォルダだけを GitHub Pages に公開
+# テストに失敗した場合は公開されません（前のバージョンのまま）。
+name: 公開（GitHub Pages）
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app
+      - id: deployment
+        uses: actions/deploy-pages@v4

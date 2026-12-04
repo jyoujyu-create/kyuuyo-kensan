@@ -1,0 +1,165 @@
+// 公式資料との照合テスト  実行: npm test
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { monthlyTax, bonusRate, shareRound, verify } from '../app/js/calc.js';
+import RATES from '../app/data/rates.js';
+
+const require = createRequire(import.meta.url);
+const X = require('xlsx');
+const kenpo = JSON.parse(fs.readFileSync(new URL('./fixtures/kenpo-2026.json', import.meta.url)));
+
+// 公式表の「折半額」(小数あり) を給与控除の端数処理(50銭以下切捨て)で円にする
+const officialYen = (v) => {
+  const cents = Math.round(v * 100);
+  const yen = Math.floor(cents / 100);
+  return cents - yen * 100 > 50 ? yen + 1 : yen;
+};
+
+test('国税庁 設例(1) 月額表甲欄: 社保控除後356,600円・扶養2人 → 7,020円', () => {
+  assert.equal(monthlyTax(420000 - 63400, '甲', 2, 2026), 7020);
+});
+
+test('国税庁 設例(2) 月額表乙欄: 80,750円 → 2,473円', () => {
+  assert.equal(monthlyTax(80750, '乙', 0, 2026), 2473);
+});
+
+test('国税庁 設例(4) 賞与: 前月196,616円・扶養2人 → 2.042%、税額9,564円', () => {
+  const r = bonusRate(196616, '甲', 2, 2026);
+  assert.equal(r, 2042);
+  assert.equal(Math.floor(((554000 - 85593) * r) / 100000), 9564);
+});
+
+test('月額表: 公式Excelの全行・全欄（甲0～7人・乙）の境界値が一致する', () => {
+  const wb = X.readFile(fileURLToPath(new URL('../official/r8/01-07.xls', import.meta.url)));
+  const rows = X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' }).filter((r) => typeof r[0] === 'number');
+  assert.equal(rows.length, 231);
+  let n = 0;
+  for (const r of rows) {
+    for (const x of [r[1], r[2] - 1]) {
+      for (let d = 0; d <= 7; d++) { assert.equal(monthlyTax(x, '甲', d, 2026), r[3 + d], `${x}円 甲${d}人`); n++; }
+      assert.equal(monthlyTax(x, '乙', 0, 2026), r[11], `${x}円 乙`); n++;
+    }
+  }
+  assert.ok(n > 4000);
+});
+
+test('月額表: 105,000円未満・740,000円以上の計算式', () => {
+  assert.equal(monthlyTax(104999, '甲', 0, 2026), 0);
+  assert.equal(monthlyTax(740000, '甲', 0, 2026), 71680);
+  assert.equal(monthlyTax(790000, '甲', 0, 2026), 81890); // 71,680 + 50,000×20.42%
+  assert.equal(monthlyTax(800000, '甲', 0, 2026), 84238); // 81,890 + 10,000×23.483% = 84,238.3
+  assert.equal(monthlyTax(740000, '乙', 0, 2026), 259200);
+  assert.equal(monthlyTax(750000, '乙', 0, 2026), 263284); // 259,200 + 10,000×40.84%
+  // 扶養8人: 7人の税額から1,610円控除
+  assert.equal(monthlyTax(740000, '甲', 8, 2026), 26410 - 1610);
+});
+
+test('協会けんぽ 北海道 令和8年度 公式料額表（全50等級）と一致する', () => {
+  const hk = kenpo['北海道'];
+  const r8 = RATES.kyokai['北海道'].at(-1);
+  assert.equal(Math.round(hk.rates.health * 100000), r8.health);
+  assert.equal(Math.round(hk.rates.healthCare * 100000), r8.health + r8.care);
+  assert.equal(Math.round(hk.rates.support * 100000), RATES.support[0].rate);
+  assert.equal(Math.round(hk.rates.pension * 100000), RATES.pension[0].rate);
+  assert.deepEqual(hk.grades.map((g) => g.standard), RATES.healthGrades);
+  for (const g of hk.grades) {
+    assert.equal(shareRound(g.standard, r8.health), officialYen(g.healthHalf), `健保 ${g.standard}`);
+    assert.equal(shareRound(g.standard, r8.health + r8.care), officialYen(g.healthCareHalf), `健保+介護 ${g.standard}`);
+    assert.equal(shareRound(g.standard, 230), officialYen(g.supportHalf), `支援金 ${g.standard}`);
+    if (g.pensionHalf !== null) {
+      const std = Math.min(RATES.pensionMax, Math.max(RATES.pensionMin, g.standard));
+      assert.equal(shareRound(std, 18300), officialYen(g.pensionHalf), `厚年 ${g.standard}`);
+    }
+  }
+});
+
+test('端数処理: 50銭ちょうどは切捨て、50銭超は切上げ', () => {
+  assert.equal(shareRound(101, 500, 1), 1); // 0.505円 → 1円
+  assert.equal(shareRound(100, 500, 1), 0); // 0.5円 → 0円
+});
+
+// ---- 検算全体のテスト ----
+const client = { name: 'テスト歯科', prefecture: '北海道', kenpo: 'kyokai', shahoTiming: '翌月', koyoType: '一般' };
+const emp = {
+  name: 'テスト 花子', birthDate: '1980-05-10', payType: 'monthly', baseSalary: 250000,
+  fixedAllowances: [{ name: '資格手当', amount: 10000 }], standardMonthly: 280000,
+  shaho: true, koyo: true, taxColumn: '甲', dependents: 1, residentTaxJune: 12300, residentTaxOther: 11800,
+};
+// 2026年11月25日支給（10月分保険料）：45歳 → 介護あり、支援金あり
+// 健保 280,000×10.28%/2=14,392 / 介護 280,000×1.62%/2=2,268 / 支援金 322 / 厚年 25,620
+// 総支給 250,000+10,000+8,000(通勤・非課税)=268,000 雇用 268,000×0.5%=1,340
+// 社保計 14,392+2,268+322+25,620+1,340=43,942 課税対象 260,000−43,942=216,058 → 甲1人 216,000～217,000 = 3,300
+const goodSlip = () => ({
+  kind: 'salary', payDate: '2026-11-25',
+  earnings: [
+    { name: '基本給', amount: 250000, type: 'basic' },
+    { name: '資格手当', amount: 10000, type: 'allowance' },
+    { name: '通勤手当', amount: 8000, type: 'commute', taxable: false },
+  ],
+  grossTotal: 268000,
+  deductions: { health: 14392, care: 2268, support: 322, pension: 25620, employment: 1340, incomeTax: 3300, residentTax: 11800 },
+  otherDeductions: [],
+  deductionTotal: 14392 + 2268 + 322 + 25620 + 1340 + 3300 + 11800,
+  netPay: 268000 - (14392 + 2268 + 322 + 25620 + 1340 + 3300 + 11800),
+});
+
+test('検算: 正しい給与明細は「正常」', () => {
+  const r = verify(client, emp, goodSlip());
+  assert.equal(r.status, 'ok', JSON.stringify(r.checks.filter((c) => c.status !== 'ok'), null, 1));
+});
+
+test('検算: 介護込みで健康保険を表示する明細も「正常」', () => {
+  const s = goodSlip();
+  s.deductions.health = shareRound(280000, 11900); // 16,660
+  delete s.deductions.care;
+  s.deductionTotal = s.deductionTotal - 14392 - 2268 + 16660;
+  s.netPay = 268000 - s.deductionTotal;
+  const r = verify(client, emp, s);
+  assert.equal(r.status, 'ok', JSON.stringify(r.checks.filter((c) => c.status !== 'ok'), null, 1));
+});
+
+test('検算: 支援金の控除漏れ・源泉税の誤りは「要修正」で差額を出す', () => {
+  const s = goodSlip();
+  s.deductions.support = 0;
+  s.deductions.incomeTax = 3000;
+  const r = verify(client, emp, s);
+  assert.equal(r.status, 'fix');
+  const sup = r.checks.find((c) => c.key === 'support');
+  assert.equal(sup.status, 'fix');
+  assert.equal(sup.diff, 322);
+  const tax = r.checks.find((c) => c.key === 'incomeTax');
+  assert.equal(tax.expected, 3300);
+  assert.equal(tax.diff, 300);
+});
+
+test('検算: 情報不足（扶養人数・生年月日なし）は推測せず「要確認」', () => {
+  const r = verify(client, { ...emp, dependents: null, birthDate: null }, goodSlip());
+  assert.equal(r.status, 'check');
+  assert.equal(r.checks.find((c) => c.key === 'incomeTax').status, 'check');
+  assert.equal(r.checks.find((c) => c.key === 'pension').status, 'check');
+});
+
+test('検算: 2026年4月支給（3月分保険料）は支援金なし・3月以降の新料率', () => {
+  const s = goodSlip();
+  s.payDate = '2026-04-24';
+  const r = verify(client, emp, s);
+  assert.equal(r.checks.find((c) => c.key === 'support').expected, 0);
+  assert.equal(r.expected.health, 14392);
+});
+
+test('検算: 賞与（国税庁設例と同じ前月給与・扶養2人）', () => {
+  const r = verify(client, { ...emp, dependents: 2 }, {
+    kind: 'bonus', payDate: '2026-12-10',
+    earnings: [{ name: '賞与', amount: 554000, type: 'bonus' }], grossTotal: 554000,
+    deductions: {}, otherDeductions: [],
+  }, { prevMonthAfterSI: 196616 });
+  // 標準賞与額554,000: 健保28,476 介護4,487 支援金637 厚年50,691 雇用2,770
+  assert.equal(r.expected.care, 0); // 資料に介護欄がない → 健保に介護込みで計算
+  const hc = shareRound(554000, 11900);
+  assert.equal(r.checks.find((c) => c.key === 'health').expected, hc);
+  const si = hc + 637 + 50691 + 2770;
+  assert.equal(r.expected.incomeTax, Math.floor(((554000 - si) * 2042) / 100000));
+});

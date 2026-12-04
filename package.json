@@ -1,0 +1,17 @@
+{
+  "name": "kyuuyo-kensan",
+  "version": "0.1.0",
+  "private": true,
+  "description": "給与検算アプリ（試作版）",
+  "type": "module",
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "build-data": "node tools/build-data.cjs 2026 official/r8/01-07.xls official/r8/15-16.xls official/r8/kenpo-r8ippan3.xlsx",
+    "vendor": "node -e \"require('fs').copyFileSync('node_modules/xlsx/dist/xlsx.full.min.js','app/vendor/xlsx.full.min.js')\"",
+    "test:private": "node --test \"test/private/*.test.mjs\""
+  },
+  "devDependencies": {
+    "xlsx": "0.18.5"
+  }
+}

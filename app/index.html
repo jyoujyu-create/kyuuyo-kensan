@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>給与検算</title>
+<meta name="theme-color" content="#0f766e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="給与検算">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>給与検算</h1>
+  <nav id="nav">
+    <button data-view="check" class="on">検算</button>
+    <button data-view="master">顧問先・従業員</button>
+    <button data-view="settings">設定</button>
+  </nav>
+</header>
+
+<main>
+  <!-- 検算 -->
+  <section id="view-check">
+    <div class="card" id="step1">
+      <h2>① 給与資料を取り込む</h2>
+      <label>顧問先<select id="clientSel"></select></label>
+      <label class="file">給与資料（写真・PDF・Excel・CSV、複数可）
+        <input type="file" id="files" multiple accept="image/*,.pdf,.xlsx,.xls,.xlsm,.csv,.txt">
+      </label>
+      <div class="row">
+        <button class="primary" id="aiBtn">AIで読み取る</button>
+        <button id="manualBtn">手入力で始める</button>
+      </div>
+      <p id="readMsg" class="muted"></p>
+    </div>
+
+    <div class="card" id="step2" hidden>
+      <h2>② 読み取り内容の確認</h2>
+      <p class="muted">資料と見比べて、違うところは直してください。空欄は「資料に記載なし」として扱います。</p>
+      <div class="grid3">
+        <label>種類<select id="kind"><option value="salary">給与</option><option value="bonus">賞与</option></select></label>
+        <label>支給日<input type="date" id="payDate"></label>
+        <label>締日（分かれば）<input type="date" id="closingDate"></label>
+      </div>
+      <div id="warnings"></div>
+      <div id="empCards"></div>
+      <div class="row">
+        <button id="addEmpBtn">＋ 従業員を追加</button>
+        <button class="primary" id="verifyBtn">検算する</button>
+      </div>
+    </div>
+
+    <div class="card" id="step3" hidden>
+      <h2>③ 検算結果</h2>
+      <div id="results"></div>
+      <h3>LINE返信文</h3>
+      <textarea id="lineText" rows="12"></textarea>
+      <div class="row">
+        <button class="primary" id="copyBtn">返信文をコピー</button>
+        <button id="saveBtn">Google Driveに保存</button>
+      </div>
+      <p id="saveMsg" class="muted"></p>
+    </div>
+  </section>
+
+  <!-- 顧問先・従業員 -->
+  <section id="view-master" hidden>
+    <div class="card">
+      <h2>顧問先</h2>
+      <div class="row"><select id="mClientSel"></select><button id="newClientBtn">＋ 顧問先を追加</button></div>
+      <form id="clientForm" class="grid2"></form>
+    </div>
+    <div class="card">
+      <h2>従業員</h2>
+      <div id="empList"></div>
+      <div class="row">
+        <button id="newEmpBtn">＋ 従業員を追加</button>
+        <label class="file inline">社員情報一覧表（CSV）から取り込む<input type="file" id="empCsv" accept=".csv,text/csv"></label>
+      </div>
+      <p class="muted">給与ソフトから出力した「社員情報一覧表」のCSVから、氏名・生年月日・甲乙・扶養人数を取り込めます（この端末の中だけで処理します）。</p>
+      <div id="importMsg"></div>
+      <form id="empForm" class="grid2" hidden></form>
+    </div>
+  </section>
+
+  <!-- 設定 -->
+  <section id="view-settings" hidden>
+    <div class="card">
+      <h2>AI読み取り（Claude）</h2>
+      <p class="muted">写真・PDFの読み取りに使います。APIキーはこの端末のブラウザ内にだけ保存されます。利用料はAnthropic社の従量課金です。</p>
+      <label>APIキー<input type="password" id="apiKey" autocomplete="off" placeholder="sk-ant-..."></label>
+      <label>モデル<input id="model" placeholder="claude-opus-5-5"></label>
+      <button class="primary" id="saveApiBtn">保存</button>
+    </div>
+    <div class="card">
+      <h2>バックアップ（Google Drive）</h2>
+      <p class="muted">顧問先・従業員の登録内容をファイルに書き出します。Google Driveに保存しておけば、別の端末（iPhone⇔Windows）でも同じデータを使えます。</p>
+      <div class="row">
+        <button id="backupBtn">バックアップを保存</button>
+        <label class="file inline">バックアップを読み込む<input type="file" id="importFile" accept=".kyuuyo,.json,application/json"></label>
+      </div>
+    </div>
+    <div class="card">
+      <h2>料率・税額表</h2>
+      <div id="rateInfo" class="muted"></div>
+    </div>
+    <p id="settingsMsg" class="muted"></p>
+  </section>
+</main>
+
+<dialog id="consent">
+  <form method="dialog">
+    <h2>外部送信の確認</h2>
+    <p>次の給与資料を <b>Anthropic社のAI（Claude）</b> に送信して読み取ります。</p>
+    <pre id="consentFiles"></pre>
+    <p class="muted">送信先: api.anthropic.com（暗号化通信）／顧問先名も一緒に送ります。<br>計算はこの端末内で行い、AIには計算させません。</p>
+    <label class="check"><input type="checkbox" id="consentChk"> 顧問先から預かった給与資料を外部送信することを承認します</label>
+    <div class="row">
+      <button value="cancel">やめる</button>
+      <button value="ok" class="primary" id="consentOk" disabled>送信して読み取る</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="vendor/xlsx.full.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
