@@ -1,7 +1,7 @@
 // オフラインでも画面を開けるようにするための仕組み（Service Worker）
 // アプリを更新したら VERSION を変えてください。
-const VERSION = 'v6';
-const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/calc.js', 'js/store.js', 'js/reader.js', 'js/importer.js', 'data/rates.js', 'data/tax-2026.js', 'vendor/xlsx.full.min.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+const VERSION = 'v7';
+const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/calc.js', 'js/store.js', 'js/reader.js', 'js/importer.js', 'js/sheet.js', 'data/rates.js', 'data/tax-2026.js', 'vendor/xlsx.full.min.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim())));

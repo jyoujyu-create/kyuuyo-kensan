@@ -3,7 +3,8 @@ import * as store from './store.js';
 import { verify, STATUS, TAX_TABLES, ROUNDING } from './calc.js';
 import RATES from '../data/rates.js';
 import { readWithAI, toSlip, describeSend } from './reader.js';
-import { normName, parseEmployeeCsv, mergeEmployees } from './importer.js';
+import { normName, parseEmployeeCsv, mergeEmployees, parseCsv } from './importer.js';
+import { parsePayrollGrid, mergeDocs, sheetToGrid } from './sheet.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -41,7 +42,24 @@ const curClient = () => clientById($('#clientSel').value);
 $('#aiBtn').addEventListener('click', async () => {
   const files = [...$('#files').files];
   if (!files.length) { $('#readMsg').textContent = '先に給与資料を選んでください。'; return; }
-  if (!DB().settings.apiKey) { $('#readMsg').textContent = 'AIのAPIキーが未設定です。「設定」で登録するか、「手入力で始める」を使ってください。'; return; }
+  // Excel・CSVだけなら、AIを使わずにこの端末の中で読み取る（無料・外部送信なし）
+  if (files.every(isSheetFile)) {
+    try {
+      const doc = await readSheetsLocally(files);
+      if (doc) {
+        current = doc; current.source = 'local';
+        $('#readMsg').textContent = `読み取り完了：${doc.employees.length}名分（この端末内で読み取りました）。内容を資料と見比べてください。`;
+        renderConfirm();
+        return;
+      }
+      if (!DB().settings.apiKey) { $('#readMsg').textContent = 'このExcel／CSVからは給与一覧表を読み取れませんでした（項目名が見つかりません）。「手入力で始める」を使ってください。'; return; }
+      $('#readMsg').textContent = 'この端末では読み取れなかったので、AIで読み取ります。';
+    } catch (err) {
+      $('#readMsg').textContent = `ファイルを開けませんでした：${err.message}`;
+      return;
+    }
+  }
+  if (!DB().settings.apiKey) { $('#readMsg').textContent = '写真・PDFの読み取りにはAIのAPIキー（有料）が必要です。「手入力で始める」を使うか、給与ソフトのExcel／CSVをもらってください。'; return; }
   // 外部送信の事前承認
   $('#consentFiles').textContent = `顧問先: ${curClient().name}\n${describeSend(files)}`;
   $('#consentChk').checked = false; $('#consentOk').disabled = true;
@@ -59,6 +77,22 @@ $('#aiBtn').addEventListener('click', async () => {
     $('#readMsg').textContent = err.message;
   } finally { $('#aiBtn').disabled = false; }
 });
+const isSheetFile = (f) => /\.(xlsx|xlsm|xls|csv|txt)$/i.test(f.name || '');
+async function readSheetsLocally(files) {
+  const docs = [];
+  for (const f of files) {
+    if (/\.(csv|txt)$/i.test(f.name)) {
+      const buf = await f.arrayBuffer();
+      let text = new TextDecoder('utf-8').decode(buf);
+      if (text.includes('�')) text = new TextDecoder('shift_jis').decode(buf);
+      docs.push(parsePayrollGrid(parseCsv(text), f.name));
+    } else {
+      const wb = window.XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
+      for (const n of wb.SheetNames) docs.push(parsePayrollGrid(sheetToGrid(window.XLSX, wb.Sheets[n]), n));
+    }
+  }
+  return mergeDocs(docs);
+}
 $('#consentChk').addEventListener('change', (e) => { $('#consentOk').disabled = !e.target.checked; });
 
 $('#manualBtn').addEventListener('click', () => {
@@ -87,7 +121,7 @@ function renderConfirm() {
   $('#kind').value = current.kind || 'salary';
   $('#payDate').value = current.payDate || '';
   $('#closingDate').value = current.closingDate || '';
-  $('#warnings').innerHTML = (current.warnings || []).map((w) => `<div class="warn">AIからの注意：${esc(w)}</div>`).join('');
+  $('#warnings').innerHTML = (current.warnings || []).map((w) => `<div class="warn">${current.source === 'local' ? '読み取りの注意' : 'AIからの注意'}：${esc(w)}</div>`).join('');
   const c = curClient();
   $('#empCards').innerHTML = current.employees.map((e, i) => {
     const m = c.employees.find((x) => normName(x.name) === normName(e.name));
