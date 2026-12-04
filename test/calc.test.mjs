@@ -201,6 +201,41 @@ test('検算: 健康保険・支援金は等級から保険料額表を引く（
   assert.equal(kenpoRow('北海道', '2026-02', 280000), null);
 });
 
+test('検算: 給与額と異なる登録等級から全支部・全等級の保険料を照合する', () => {
+  for (const [prefecture, table] of Object.entries(kenpo)) {
+    for (const g of table.grades) {
+      // 給与額は同じまま、社員登録の等級だけを変える。介護込みの公式折半額と照合する。
+      const slip = goodSlip();
+      slip.deductions.health = officialYen(g.healthCareHalf);
+      delete slip.deductions.care;
+      slip.deductions.support = officialYen(g.supportHalf);
+      const r = verify({ ...client, prefecture }, { ...emp, standardMonthly: g.standard }, slip);
+      const h = r.checks.find((c) => c.key === 'health');
+      const s = r.checks.find((c) => c.key === 'support');
+      const label = `${prefecture} ${g.grade}等級`;
+      assert.equal(h.expected, slip.deductions.health, label);
+      assert.equal(h.status, 'ok', label);
+      assert.ok(h.basis.includes(`標準報酬月額 ${g.standard.toLocaleString('ja-JP')}円`), label);
+      assert.equal(s.expected, slip.deductions.support, label);
+      assert.equal(s.status, 'ok', label);
+      if (g.pensionHalf !== null) assert.equal(r.expected.pension, officialYen(g.pensionHalf), label);
+    }
+  }
+});
+
+test('検算: 登録等級を変更すると保険料の差を検出し、等級未登録なら推測しない', () => {
+  const r = verify(client, { ...emp, standardMonthly: 300000 }, goodSlip());
+  for (const key of ['health', 'care', 'support', 'pension']) {
+    assert.equal(r.checks.find((c) => c.key === key).status, 'fix', key);
+  }
+  const missing = verify(client, { ...emp, standardMonthly: null }, goodSlip());
+  for (const key of ['health', 'care', 'support', 'pension']) {
+    const c = missing.checks.find((c) => c.key === key);
+    assert.equal(c.status, 'check', key);
+    assert.equal(c.expected, null, key);
+  }
+});
+
 test('検算: 社会保険が未登録でも等級があれば「加入」として検算する', () => {
   const r = verify(client, { ...emp, shaho: null }, goodSlip());
   assert.equal(r.status, 'ok', JSON.stringify(r.checks.filter((c) => c.status !== 'ok'), null, 1));

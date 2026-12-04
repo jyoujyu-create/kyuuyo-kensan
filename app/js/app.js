@@ -14,7 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
-const APP_VERSION = '2026-12-04 第9版';
+const APP_VERSION = '2026-12-04 第10版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -350,7 +350,7 @@ function renderMaster() {
   $('#clientForm').innerHTML = `
     <label>顧問先名<input name="name" value="${esc(c.name)}" required></label>
     <label>都道府県（協会けんぽ支部）<select name="prefecture">${PREFS.map((p) => `<option ${p === c.prefecture ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
-    <label>健康保険<select name="kenpo"><option value="kyokai" ${c.kenpo === 'kyokai' ? 'selected' : ''}>協会けんぽ（料率で計算）</option><option value="fixed" ${c.kenpo === 'fixed' ? 'selected' : ''}>国保組合等（定額・従業員ごとに登録）</option></select></label>
+    <label>健康保険<select name="kenpo"><option value="kyokai" ${c.kenpo === 'kyokai' ? 'selected' : ''}>協会けんぽ（登録した等級から保険料額表で検算）</option><option value="fixed" ${c.kenpo === 'fixed' ? 'selected' : ''}>国保組合等（定額・従業員ごとに登録）</option></select></label>
     <label>締め日<select name="closeDay">${['末日', ...Array.from({ length: 28 }, (_, i) => String(i + 1))].map((d) => `<option value="${d}" ${d === payRuleOf(c).closeDay ? 'selected' : ''}>${d === '末日' ? '末日' : `${d}日`}締め</option>`).join('')}</select></label>
     <label>支給日<span class="row"><select name="payMonth">${['翌月', '当月'].map((m) => `<option ${m === payRuleOf(c).payMonth ? 'selected' : ''}>${m}</option>`).join('')}</select><select name="payDay">${[...Array.from({ length: 31 }, (_, i) => String(i + 1)), '末日'].map((d) => `<option value="${d}" ${d === payRuleOf(c).payDay ? 'selected' : ''}>${d === '末日' ? '末日' : `${d}日`}支給</option>`).join('')}</select></span></label>
     <p class="muted full">資料に支給日がなく「11月分」などの記載だけのときは、この締め日・支給日から支給日を入れます（確認画面で直せます）。</p>
@@ -436,6 +436,7 @@ function editEmp(id) {
     <label class="full">毎月決まった手当（1行に「名前:金額」）<textarea name="fixedAllowances" rows="2" placeholder="資格手当:10000">${esc((e.fixedAllowances || []).map((a) => `${a.name}:${a.amount}`).join('\n'))}</textarea></label>
     <label>社会保険（健保・厚年）<select name="shaho">${tri(e.shaho)}</select></label>
     <label>健康保険の等級（標準報酬月額）<select name="standardMonthly"><option value="">未登録</option>${RATES.healthGrades.map((g, i) => `<option value="${g}" ${g === e.standardMonthly ? 'selected' : ''}>${i + 1}等級　${yen(g)}円</option>`).join('')}</select></label>
+    <p class="full muted">協会けんぽの給与保険料は、この等級と顧問先の都道府県・保険料の対象月から保険料額表を検索して検算します。介護保険の対象は生年月日で判定します。厚生年金も登録した標準報酬月額をもとに上下限を適用して検算します。等級が未登録の場合は「要確認」になります。</p>
     <label>健康保険料（国保組合等の定額の場合のみ）<input name="healthFixed" inputmode="numeric" value="${v(e.healthFixed)}"></label>
     <label>雇用保険<select name="koyo">${tri(e.koyo)}</select></label>
     <label>源泉 甲欄・乙欄<select name="taxColumn"><option value="">未設定</option><option ${e.taxColumn === '甲' ? 'selected' : ''}>甲</option><option ${e.taxColumn === '乙' ? 'selected' : ''}>乙</option></select></label>

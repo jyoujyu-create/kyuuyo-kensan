@@ -1,6 +1,6 @@
 // オフラインでも画面を開けるようにするための仕組み（Service Worker）
 // アプリを更新したら VERSION を変えてください。
-const VERSION = 'v14';
+const VERSION = 'v15';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/calc.js', 'js/store.js', 'js/reader.js', 'js/importer.js', 'js/sheet.js', 'data/rates.js', 'data/tax-2026.js', 'data/kenpo-2026.js', 'vendor/xlsx.full.min.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
