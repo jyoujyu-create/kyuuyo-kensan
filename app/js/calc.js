@@ -1,5 +1,5 @@
 // 給与検算の計算エンジン（AIは使わず、公式の表と率だけで計算します）
-import RATES from '../data/rates.js';
+import RATES, { registeredHealthGrade } from '../data/rates.js';
 import TAX2026 from '../data/tax-2026.js';
 import KENPO2026 from '../data/kenpo-2026.js';
 
@@ -192,15 +192,21 @@ export function verify(client, emp, slip, ctx = {}) {
   const altsOf = (base, pcm, div, mode) => ROUNDING.filter((m) => m !== mode).map((m) => ({ mode: m, value: shareRound(base, pcm, div, m) }));
 
   // 社会保険の加入が「未登録」でも、健康保険の等級が登録されていれば「加入」として検算する
+  const healthGrade = registeredHealthGrade(emp.standardMonthly);
+  const missingGrade = !isBonus && emp.shaho !== false && !healthGrade;
+  const gradeWarning = '等級未登録・要確認。社員登録で健康保険の等級（標準報酬月額）を確認してください。';
+  const registeredBase = '社員登録の標準報酬月額を使用';
   let shaho = emp.shaho;
-  if ((shaho === null || shaho === undefined) && isNum(emp.standardMonthly) && client.kenpo !== 'fixed') {
+  if ((shaho === null || shaho === undefined) && healthGrade && client.kenpo !== 'fixed') {
     shaho = true;
     notes.push('社会保険の加入状況は未登録ですが、健康保険の等級が登録されているので「加入」として検算しました。');
   }
   if (shaho === null || shaho === undefined) {
     for (const [k, label] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金'], ['pension', '厚生年金保険料']]) {
       exp[k] = null;
-      if (k !== 'care' || isNum(D.care)) judge(k, label, D[k], null, '', { unknownReason: '社会保険の加入状況が未登録のため判定できません（従業員の登録で「加入」か「未加入」を選んでください）。' });
+      const enrollmentWarning = '社会保険の加入状況が未登録のため判定できません（従業員の登録で「加入」か「未加入」を選んでください）。';
+      const needsGrade = missingGrade && (client.kenpo !== 'fixed' || k === 'pension');
+      if (k !== 'care' || isNum(D.care)) judge(k, label, D[k], null, '', { unknownReason: needsGrade ? `${gradeWarning}${enrollmentWarning}` : enrollmentWarning });
     }
   } else if (!shaho) {
     for (const [k, label] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金'], ['pension', '厚生年金保険料']]) {
@@ -209,7 +215,7 @@ export function verify(client, emp, slip, ctx = {}) {
     }
   } else {
     // 加入期間・年齢による適用判定
-    let ageKnown = !!emp.birthDate;
+    const ageKnown = !!emp.birthDate;
     const careOn = ageKnown && premiumMonth >= reachMonth(emp.birthDate, 40) && premiumMonth < reachMonth(emp.birthDate, 65);
     const healthOn = !ageKnown || premiumMonth < birthdayMonth(emp.birthDate, 75);
     const pensionOn = ageKnown && premiumMonth < reachMonth(emp.birthDate, 70);
@@ -228,15 +234,11 @@ export function verify(client, emp, slip, ctx = {}) {
       if (stdP !== stdBonus) baseNote += `／厚年は上限150万円により ${fmt(stdP)}円`;
       if (!isNum(ctx.bonusYTD) && stdBonus > 1000000) notes.push('今年度（4月～）の賞与累計が未入力です。健康保険の年度上限573万円を超えていないか確認してください。');
     } else {
-      stdH = isNum(emp.standardMonthly) ? emp.standardMonthly : null;
-      if (stdH !== null && !RATES.healthGrades.includes(stdH)) {
-        notes.push(`登録の標準報酬月額 ${fmt(stdH)}円は等級表にない金額です。`);
-        stdH = null;
-      }
+      stdH = healthGrade?.amount ?? null;
       stdP = stdH === null ? null : Math.min(RATES.pensionMax, Math.max(RATES.pensionMin, stdH));
-      baseNote = stdH === null ? '' : `標準報酬月額 ${fmt(stdH)}円`;
+      baseNote = healthGrade ? `${registeredBase}（健康保険 第${healthGrade.number}等級、標準報酬月額 ${fmt(stdH)}円）` : '';
     }
-    const noStd = stdH === null ? '標準報酬月額が登録されていないため計算できません。' : null;
+    const noStd = stdH === null ? gradeWarning : null;
     const noAge = !ageKnown ? '生年月日が登録されていないため、介護保険・厚生年金の対象か判定できません。' : null;
 
     // 健康保険・介護保険・子ども子育て支援金
@@ -258,7 +260,7 @@ export function verify(client, emp, slip, ctx = {}) {
         let vH, vHC, vC, vS, src;
         if (tb) {
           vH = tb.h; vHC = careOn ? tb.hc : tb.h; vC = careOn ? tb.hc - tb.h : 0; vS = supOn ? (tb.s ?? 0) : 0;
-          src = `令和${tb.year - 2018}年度 協会けんぽ${client.prefecture} 保険料額表 第${tb.grade}等級（標準報酬月額 ${fmt(stdH)}円）`;
+          src = `${registeredBase}。令和${tb.year - 2018}年度 協会けんぽ${client.prefecture} 保険料額表 第${tb.grade}等級（標準報酬月額 ${fmt(stdH)}円）`;
         } else {
           vH = (stdH * kr.health) / 2000; vC = careOn ? (stdH * kr.care) / 2000 : 0; vHC = careOn ? (stdH * (kr.health + kr.care)) / 2000 : vH; vS = supOn ? (stdH * sup.rate) / 2000 : 0;
           src = `${baseNote} × 料率（健康保険 ${pct(kr.health)}${careOn ? `・介護 ${pct(kr.care)}` : ''}${supOn ? `・支援金 ${pct(sup.rate)}` : ''}）÷ 2`;
@@ -290,7 +292,7 @@ export function verify(client, emp, slip, ctx = {}) {
           // 合計で一致：介護保険料を別欄にするか健康保険料に含めるかの違いは正常
           exp.health = D.health; exp.care = isNum(D.care) ? D.care : 0;
           judge('health', healthOnly ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, D.health, `${src}：健康保険 折半額 ${sen(vH)}円${careOn ? `／健保＋介護 折半額 ${sen(vHC)}円` : ''}（支援金は含みません）${tail}`);
-          if (careSeparate) judge('care', '介護保険料', D.care, D.care, '健康保険料との合計で一致しています。');
+          if (careSeparate) judge('care', '介護保険料', D.care, D.care, `${src}：健康保険料との合計で一致しています。`);
         } else {
           const v = healthOnly ? vH : vHC;
           judge('health', healthOnly ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, careUnknown ? null : healthExp,
@@ -302,12 +304,15 @@ export function verify(client, emp, slip, ctx = {}) {
       }
     }
 
-    // 厚生年金
+    // 厚生年金は健康保険と異なる等級番号を使う。上下限の適用後の月額で引く。
+    const pensionGrade = RATES.healthGrades.indexOf(stdP) - RATES.healthGrades.indexOf(RATES.pensionMin) + 1;
+    const pensionBase = isBonus ? `標準賞与額 ${fmt(stdP)}円` :
+      `${registeredBase}（厚生年金 第${pensionGrade}等級、標準報酬月額 ${fmt(stdP)}円${stdP !== stdH ? `、登録額 ${fmt(stdH)}円に厚生年金の上下限を適用` : ''}）`;
     if (noStd) { judge('pension', '厚生年金保険料', D.pension, null, '', { unknownReason: noStd }); exp.pension = null; }
     else if (!ageKnown) {
       const pr = rateAt(RATES.pension, premiumMonth);
       const p = shareRound(stdP, pr.rate, 2, sr);
-      const ck = judge('pension', '厚生年金保険料', D.pension, p, `生年月日が未登録のため、70歳未満として計算しました。${isBonus ? '標準賞与額' : '標準報酬月額'} ${fmt(stdP)}円 × ${pct(pr.rate)} ÷ 2 = ${exact(stdP, pr.rate)}円 → ${fmt(p)}円（${siLabel}）。生年月日を登録してください`, { alts: altsOf(stdP, pr.rate, 2, sr) });
+      const ck = judge('pension', '厚生年金保険料', D.pension, p, `生年月日が未登録のため、70歳未満として計算しました。${pensionBase} × ${pct(pr.rate)} ÷ 2 = ${exact(stdP, pr.rate)}円 → ${fmt(p)}円（${siLabel}）。生年月日を登録してください`, { alts: altsOf(stdP, pr.rate, 2, sr) });
       ck.status = 'check'; ck.internal = true;
       exp.pension = D.pension === p ? p : null;
     }
@@ -315,7 +320,7 @@ export function verify(client, emp, slip, ctx = {}) {
       const pr = rateAt(RATES.pension, premiumMonth);
       const p = pensionOn ? shareRound(stdP, pr.rate, 2, sr) : 0;
       exp.pension = p;
-      judge('pension', '厚生年金保険料', D.pension, p, pensionOn ? `${isBonus ? '標準賞与額' : '標準報酬月額'} ${fmt(stdP)}円 × ${pct(pr.rate)} ÷ 2 = ${exact(stdP, pr.rate)}円 → ${fmt(p)}円（${siLabel}）` : '70歳以上のため厚生年金保険料はかかりません。', { alts: pensionOn ? altsOf(stdP, pr.rate, 2, sr) : null });
+      judge('pension', '厚生年金保険料', D.pension, p, pensionOn ? `${pensionBase} × ${pct(pr.rate)} ÷ 2 = ${exact(stdP, pr.rate)}円 → ${fmt(p)}円（${siLabel}）` : '70歳以上のため厚生年金保険料はかかりません。', { alts: pensionOn ? altsOf(stdP, pr.rate, 2, sr) : null });
     }
   }
 
@@ -406,10 +411,11 @@ export function verify(client, emp, slip, ctx = {}) {
   const dedExp = sum(keys.map((k) => (isNum(exp[k]) ? exp[k] : D[k]))) + sum(others);
   const dedSlipSum = sum(keys.map((k) => D[k])) + sum(others);
   const dedBasis = `正しい控除額の合計（${keys.filter((k) => isNum(exp[k]) || isNum(D[k])).map((k) => `${LABEL[k]} ${fmt(isNum(exp[k]) ? exp[k] : D[k])}`).join(' + ')}${others.length ? ` + その他 ${fmt(sum(others))}` : ''}）`;
-  const dc = judge('deductionTotal', '控除合計', slip.deductionTotal, dedExp, dedBasis, { soft: !allKnown });
+  const totalOptions = { soft: !allKnown, unknownReason: missingGrade ? gradeWarning : null };
+  const dc = judge('deductionTotal', '控除合計', slip.deductionTotal, missingGrade ? null : dedExp, dedBasis, totalOptions);
   if (isNum(slip.deductionTotal) && slip.deductionTotal !== dedSlipSum) dc.basis += `。※資料の控除項目を足すと ${fmt(dedSlipSum)}円で、資料の控除合計と一致しません（転記・集計ミスの可能性）。`;
   const netExp = gross - dedExp;
-  judge('netPay', '差引支給額', slip.netPay, netExp, `${isBonus ? '賞与支給額' : '総支給額'} ${fmt(gross)}円 − 控除合計 ${fmt(dedExp)}円`, { soft: !allKnown });
+  judge('netPay', '差引支給額', slip.netPay, missingGrade ? null : netExp, `${isBonus ? '賞与支給額' : '総支給額'} ${fmt(gross)}円 − 控除合計 ${fmt(dedExp)}円`, totalOptions);
 
   return finish(checks, notes, exp);
 }

@@ -256,3 +256,34 @@ test('検算: 生年月日が未登録でも等級から健保（介護あり・
   assert.equal(p.status, 'check');
   assert.equal(r.checks.find((c) => c.key === 'incomeTax').status, 'ok'); // 社保が確定するので源泉税も検算できる
 });
+
+test('検算: 2026年12月25日支給の給与292,000円に登録済みの健保21等級を使う', () => {
+  const slip = {
+    ...goodSlip(),
+    payDate: '2026-12-25',
+    closingDate: '2026-11-30',
+    earnings: [{ name: '基本給', amount: 292000, type: 'basic' }],
+    grossTotal: 292000,
+    deductions: { health: 17850, support: 345, pension: 27450, employment: 1460, incomeTax: 5890, residentTax: 0 },
+    deductionTotal: 52995,
+    netPay: 239005,
+  };
+  const registered = { ...emp, standardMonthly: '280,000', dependents: 0, residentTaxOther: 0 };
+  const result = verify({ ...client, shahoTiming: '翌月' }, registered, slip);
+  const check = (key) => result.checks.find((row) => row.key === key);
+  for (const [key, amount] of Object.entries({
+    health: 16660, support: 322, pension: 25620, employment: 1460,
+    incomeTax: 6000, deductionTotal: 50062, netPay: 241938,
+  })) assert.equal(check(key).expected, amount, key);
+  assert.equal(result.expected.afterSI, 247938);
+  assert.match(check('health').basis, /社員登録の標準報酬月額を使用.*第21等級.*280,000円.*2026-11/);
+  assert.match(check('pension').basis, /社員登録の標準報酬月額を使用.*第18等級.*280,000円/);
+
+  const missing = verify(client, { ...registered, standardMonthly: null }, slip);
+  for (const key of ['health', 'support', 'pension', 'incomeTax', 'deductionTotal', 'netPay']) {
+    const row = missing.checks.find((entry) => entry.key === key);
+    assert.equal(row.status, 'check', key);
+    assert.equal(row.expected, null, key);
+    if (key !== 'incomeTax') assert.match(row.basis, /等級未登録・要確認/);
+  }
+});

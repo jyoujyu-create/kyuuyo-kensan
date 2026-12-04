@@ -30,15 +30,20 @@ export function emptyDb() {
   };
 }
 
-// 起動時に読み込む（なければ初期データ）
-// 戻り値：保存済みのデータがあれば true
-export function load() {
+// 他のタブで保存した変更も、検算の直前に読み込む。
+export function refresh() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
     if (d && Array.isArray(d.clients)) { db = d; return true; }
   } catch { /* 読めなければ初期データ */ }
-  db = emptyDb();
   return false;
+}
+
+// 起動時に読み込む（なければ初期データ）
+export function load() {
+  const hadData = refresh();
+  if (!hadData) db = emptyDb();
+  return hadData;
 }
 
 export async function save() {

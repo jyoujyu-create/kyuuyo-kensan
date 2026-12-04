@@ -1,7 +1,7 @@
 // 画面の動き
 import * as store from './store.js';
 import { verify, STATUS, TAX_TABLES, ROUNDING } from './calc.js';
-import RATES from '../data/rates.js';
+import RATES, { registeredHealthGrade } from '../data/rates.js';
 import { readWithAI, toSlip, describeSend } from './reader.js';
 import { normName, parseEmployeeCsv, mergeEmployees, parseCsv } from './importer.js';
 import { parsePayrollGrid, mergeDocs, sheetToGrid, applyPayRule, payRuleOf } from './sheet.js';
@@ -14,7 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
-const APP_VERSION = '2026-12-04 第10版';
+const APP_VERSION = '2026-12-04 第11版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -38,6 +38,17 @@ function renderClientSelects() {
 }
 const clientById = (id) => DB().clients.find((c) => c.id === id);
 const curClient = () => clientById($('#clientSel').value);
+
+function matchEmployee(client, name) {
+  const normalized = normName(name);
+  const matches = normalized ? client.employees.filter((emp) => normName(emp.name) === normalized) : [];
+  if (matches.length === 1) return { employee: matches[0], warning: '' };
+  if (matches.length > 1) return {
+    employee: null,
+    warning: '氏名が一致する従業員が複数います。対象の従業員を特定できないため要確認です。',
+  };
+  return { employee: null, warning: '従業員マスタに未登録の名前です。「顧問先・従業員」で登録すると検算できる項目が増えます。' };
+}
 
 // ---------- ① 取り込み ----------
 $('#aiBtn').addEventListener('click', async () => {
@@ -125,12 +136,12 @@ function renderConfirm() {
   $('#warnings').innerHTML = (current.warnings || []).map((w) => `<div class="warn">${current.source === 'local' ? '読み取りの注意' : 'AIからの注意'}：${esc(w)}</div>`).join('');
   const c = curClient();
   $('#empCards').innerHTML = current.employees.map((e, i) => {
-    const m = c.employees.find((x) => normName(x.name) === normName(e.name));
+    const { employee: m, warning } = matchEmployee(c, e.name);
     const hist = m ? prevSalary(c, m, current.payDate) : null;
     return `<details class="emp" data-i="${i}" ${e.open ? 'open' : ''}>
-      <summary>${empSummary(e, !m)}</summary>
+      <summary>${empSummary(e, warning)}</summary>
       <h3><input class="e-name" value="${esc(e.name)}" placeholder="従業員名"><button class="del-emp" type="button">削除</button></h3>
-      ${m ? '' : `<div class="warn">従業員マスタに未登録の名前です。「顧問先・従業員」で登録すると検算できる項目が増えます。</div>`}
+      <div class="warn match-warning" ${warning ? '' : 'hidden'}>${esc(warning)}</div>
       <div class="grid3">
         <label>勤務時間（時給者。135:38 のように時間:分でも可）<input class="e-hours" value="${e.hours ?? ''}"></label>
         <label>時給<input class="e-wage" inputmode="numeric" value="${e.hourlyWage ?? ''}"></label>
@@ -161,15 +172,19 @@ function renderConfirm() {
   $('#step2').scrollIntoView({ behavior: 'smooth' });
 }
 // 折りたたんだときに見える1行（氏名・総支給・控除合計・差引支給）
-function empSummary(e, unknown) {
+function empSummary(e, warning) {
   const y = (v) => (v === null || v === undefined || v === '' ? '—' : `${yen(v)}円`);
-  return `<b class="s-name">${esc(e.name || '（名前なし）')}</b>${unknown ? '<span class="err">マスタ未登録</span>' : ''}<span class="muted">総支給 ${y(e.grossTotal)}／控除 ${y(e.deductionTotal)}／差引 ${y(e.netPay)}</span>`;
+  return `<b class="s-name">${esc(e.name || '（名前なし）')}</b>${warning ? '<span class="err">社員照合・要確認</span>' : ''}<span class="muted">総支給 ${y(e.grossTotal)}／控除 ${y(e.deductionTotal)}／差引 ${y(e.netPay)}</span>`;
 }
 $('#empCards').addEventListener('change', (ev) => {
   const card = ev.target.closest('.emp'); if (!card) return;
   const v = (cls) => toInt(card.querySelector(cls).value);
   const e = { name: card.querySelector('.e-name').value.trim(), grossTotal: v('.e-grossTotal'), deductionTotal: v('.e-deductionTotal'), netPay: v('.e-netPay') };
-  card.querySelector('summary').innerHTML = empSummary(e, !curClient().employees.some((x) => normName(x.name) === normName(e.name)));
+  const { warning } = matchEmployee(curClient(), e.name);
+  card.querySelector('summary').innerHTML = empSummary(e, warning);
+  const message = card.querySelector('.match-warning');
+  message.textContent = warning;
+  message.hidden = !warning;
 });
 $('#openAllBtn').addEventListener('click', () => {
   const cards = [...document.querySelectorAll('#empCards .emp')];
@@ -223,17 +238,23 @@ function prevSalary(client, emp, payDate) {
 // ---------- ③ 検算 ----------
 $('#verifyBtn').addEventListener('click', () => {
   collectConfirm();
+  store.refresh();
   const c = curClient();
+  if (!c) {
+    $('#warnings').textContent = '顧問先が見つかりません。顧問先の登録と選択を確認してください。';
+    $('#step3').hidden = true;
+    return;
+  }
   const doc = { kind: current.kind, payDate: current.payDate, closingDate: current.closingDate };
   lastResults = current.employees.map((e) => {
-    const m = c.employees.find((x) => normName(x.name) === normName(e.name));
+    const { employee: m, warning } = matchEmployee(c, e.name);
     const master = m || { name: e.name };
     const slip = toSlip(doc, e);
     const r = verify(c, master, slip, { prevMonthAfterSI: e.prev ?? undefined, prevMonthNone: !!e.prevNone, bonusYTD: e.ytd ?? undefined });
     if (!m) {
       // 未登録者は加入状況などが分からないので、推測で「要修正」にせず「要確認」にする（総支給額の足し算ミスだけは要修正）
-      r.notes.unshift('従業員マスタ未登録のため、加入状況・扶養人数などが分からず多くの項目が「要確認」になります。');
-      for (const ck of r.checks) if (ck.status === 'fix' && ck.key !== 'gross') { ck.status = 'check'; ck.basis = `（マスタ未登録のため参考値）${ck.basis}`; }
+      r.notes.unshift(warning);
+      for (const ck of r.checks) if (ck.status === 'fix' && ck.key !== 'gross') { ck.status = 'check'; ck.basis = `（従業員を特定できないため参考値）${ck.basis}`; }
       r.status = r.checks.some((k) => k.status === 'fix') ? 'fix' : 'check';
       r.statusLabel = STATUS[r.status];
     }
@@ -361,7 +382,10 @@ function renderMaster() {
     <p class="muted full">端数処理の「法定」は、給与から控除する場合の原則（50銭以下切捨て・50銭超切上げ）です。会社と従業員の特約・慣習で四捨五入や切捨てにしている場合は合わせてください。</p>
     <label class="full">メモ<textarea name="memo" rows="2">${esc(c.memo)}</textarea></label>
     <div class="row full"><button class="primary" type="submit">顧問先を保存</button><button type="button" id="delClientBtn">この顧問先を削除</button></div>`;
-  $('#empList').innerHTML = c.employees.length ? c.employees.map((e) => `<div class="list-item"><span>${esc(e.name)}　<span class="muted">${e.payType === 'hourly' ? `時給${yen(e.hourlyWage)}円` : `月給${yen(e.baseSalary)}円`}／${e.standardMonthly ? `健保${RATES.healthGrades.indexOf(e.standardMonthly) + 1}等級（${yen(e.standardMonthly)}円）` : '等級未登録'}／${e.taxColumn || '甲乙未設定'}${e.taxColumn === '甲' ? `・扶養${e.dependents ?? '?'}人` : ''}${missingOf(e).length ? `<br><span class="err">未登録：${missingOf(e).join('・')}</span>` : ''}</span></span><button data-id="${e.id}" class="edit-emp">編集</button></div>`).join('') : '<p class="muted">まだ登録がありません。</p>';
+  $('#empList').innerHTML = c.employees.length ? c.employees.map((e) => {
+    const grade = registeredHealthGrade(e.standardMonthly);
+    return `<div class="list-item"><span>${esc(e.name)}　<span class="muted">${e.payType === 'hourly' ? `時給${yen(e.hourlyWage)}円` : `月給${yen(e.baseSalary)}円`}／${grade ? `健保${grade.number}等級（${yen(grade.amount)}円）` : '等級未登録'}／${e.taxColumn || '甲乙未設定'}${e.taxColumn === '甲' ? `・扶養${e.dependents ?? '?'}人` : ''}${missingOf(e).length ? `<br><span class="err">未登録：${missingOf(e).join('・')}</span>` : ''}</span></span><button data-id="${e.id}" class="edit-emp">編集</button></div>`;
+  }).join('') : '<p class="muted">まだ登録がありません。</p>';
   $('#empForm').hidden = true;
 }
 $('#mClientSel').addEventListener('change', renderMaster);
@@ -371,7 +395,7 @@ function missingOf(e) {
   const m = [];
   if (!e.birthDate) m.push('生年月日');
   if (e.shaho === null || e.shaho === undefined) m.push('社会保険の加入');
-  if (e.shaho && !e.standardMonthly) m.push('健康保険の等級');
+  if (e.shaho && !registeredHealthGrade(e.standardMonthly)) m.push('健康保険の等級');
   if (e.koyo === null || e.koyo === undefined) m.push('雇用保険の加入');
   if (!e.taxColumn) m.push('甲欄・乙欄');
   if (e.taxColumn === '甲' && (e.dependents === null || e.dependents === undefined)) m.push('扶養人数');
@@ -422,6 +446,7 @@ const triVal = (v) => (v === '1' ? true : v === '0' ? false : null);
 function editEmp(id) {
   const c = clientById($('#mClientSel').value);
   const e = c.employees.find((x) => x.id === id) || { id: uid(), payType: 'monthly', shaho: null, koyo: null, taxColumn: '甲', fixedAllowances: [] };
+  const grade = registeredHealthGrade(e.standardMonthly);
   const f = $('#empForm');
   f.dataset.id = e.id;
   f.hidden = false;
@@ -435,8 +460,8 @@ function editEmp(id) {
     <label>時給<input name="hourlyWage" inputmode="numeric" value="${v(e.hourlyWage)}"></label>
     <label class="full">毎月決まった手当（1行に「名前:金額」）<textarea name="fixedAllowances" rows="2" placeholder="資格手当:10000">${esc((e.fixedAllowances || []).map((a) => `${a.name}:${a.amount}`).join('\n'))}</textarea></label>
     <label>社会保険（健保・厚年）<select name="shaho">${tri(e.shaho)}</select></label>
-    <label>健康保険の等級（標準報酬月額）<select name="standardMonthly"><option value="">未登録</option>${RATES.healthGrades.map((g, i) => `<option value="${g}" ${g === e.standardMonthly ? 'selected' : ''}>${i + 1}等級　${yen(g)}円</option>`).join('')}</select></label>
-    <p class="full muted">協会けんぽの給与保険料は、この等級と顧問先の都道府県・保険料の対象月から保険料額表を検索して検算します。介護保険の対象は生年月日で判定します。厚生年金も登録した標準報酬月額をもとに上下限を適用して検算します。等級が未登録の場合は「要確認」になります。</p>
+    <label>健康保険の等級（標準報酬月額）<select name="standardMonthly"><option value="">未登録</option>${RATES.healthGrades.map((g, i) => `<option value="${g}" ${g === grade?.amount ? 'selected' : ''}>${i + 1}等級　${yen(g)}円</option>`).join('')}</select></label>
+    <p class="full muted">協会けんぽの給与保険料は、この等級と顧問先の都道府県・保険料の対象月から保険料額表を検索して検算します。介護保険の対象は生年月日で判定します。厚生年金も登録した標準報酬月額をもとに上下限を適用して検算します。等級が未登録の場合は「等級未登録・要確認」と表示します。</p>
     <label>健康保険料（国保組合等の定額の場合のみ）<input name="healthFixed" inputmode="numeric" value="${v(e.healthFixed)}"></label>
     <label>雇用保険<select name="koyo">${tri(e.koyo)}</select></label>
     <label>源泉 甲欄・乙欄<select name="taxColumn"><option value="">未設定</option><option ${e.taxColumn === '甲' ? 'selected' : ''}>甲</option><option ${e.taxColumn === '乙' ? 'selected' : ''}>乙</option></select></label>

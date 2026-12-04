@@ -3,7 +3,7 @@
 // from は「保険料の対象月」(YYYY-MM)。その月以降に適用されます。
 // 出典は各項目の source に記載。改定時は新しい行を末尾に追加してください（古い行は消さない）。
 
-export default {
+const RATES = {
   // 協会けんぽ（都道府県支部別）
   kyokai: {
     北海道: [
@@ -35,3 +35,12 @@ export default {
   bonusCapHealthYear: 5730000, // 健康・介護・支援金：年度(4月～3月)累計
   bonusCapPensionMonth: 1500000, // 厚生年金：1回(1か月)あたり
 };
+
+export function registeredHealthGrade(value) {
+  // 古いバックアップに文字列で保存された標準報酬月額も読み取る。
+  const amount = typeof value === 'string' ? Number(value.replace(/[,，\s]/g, '')) : value;
+  const index = RATES.healthGrades.indexOf(amount);
+  return index < 0 ? null : { number: index + 1, amount };
+}
+
+export default RATES;
