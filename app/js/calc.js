@@ -1,6 +1,10 @@
 // 給与検算の計算エンジン（AIは使わず、公式の表と率だけで計算します）
 import RATES from '../data/rates.js';
 import TAX2026 from '../data/tax-2026.js';
+import KENPO2026 from '../data/kenpo-2026.js';
+
+// 年度ごとの協会けんぽ 保険料額表。新しい年度の表を作ったらここに追加します。
+export const KENPO_TABLES = { 2026: KENPO2026 };
 
 // 年ごとの源泉税額表。新しい年の表を作ったらここに追加します。
 export const TAX_TABLES = { 2026: TAX2026 };
@@ -34,6 +38,27 @@ export function shareRound(base, pcm, divisor = 2, mode = '法定') {
   if (mode === '切上げ') return yen + 1;
   if (mode === '四捨五入') return rem * 2 >= d ? yen + 1 : yen;
   return rem * 2 > d ? yen + 1 : yen; // 法定：0.5円を超えたら切上げ
+}
+// 銭単位の整数（例：14,392.50円 → 1439250）を円にする
+export function roundSen(v, mode = '法定') {
+  const yen = Math.floor(v / 100);
+  const rem = v - yen * 100;
+  if (rem === 0 || mode === '切捨て') return yen;
+  if (mode === '切上げ') return yen + 1;
+  if (mode === '四捨五入') return rem >= 50 ? yen + 1 : yen;
+  return rem > 50 ? yen + 1 : yen; // 法定：50銭を超えたら切上げ
+}
+const sen = (v) => (v / 100).toLocaleString('ja-JP', { maximumFractionDigits: 2 });
+const altsSen = (v, mode) => ROUNDING.filter((m) => m !== mode).map((m) => ({ mode: m, value: roundSen(v, m) }));
+// 保険料額表から、支部・対象月・標準報酬月額の行を引く（その年度の表がなければ null）
+export function kenpoRow(prefecture, month, standard) {
+  const t = Object.values(KENPO_TABLES).filter((x) => x.from <= month).sort((a, b) => (a.from < b.from ? 1 : -1))[0];
+  if (!t || month >= `${t.year + 1}-03`) return null;
+  const i = t.grades.findIndex((g) => g[1] === standard);
+  const row = t.prefectures[prefecture]?.[i];
+  if (i < 0 || !row) return null;
+  const c = (x) => (x == null ? null : Math.round(x * 100));
+  return { year: t.year, grade: t.grades[i][0], h: c(row[0]), hc: c(row[1]), s: c(row[2]) };
 }
 // 端数を残した金額（計算根拠の表示用）
 const exact = (base, pcm, divisor = 2) => ((base * pcm) / (100000 * divisor)).toLocaleString('ja-JP', { maximumFractionDigits: 3 });
@@ -216,15 +241,24 @@ export function verify(client, emp, slip, ctx = {}) {
       exp.health = isBonus ? null : e; exp.care = 0; exp.support = 0;
     } else {
       const kr = rateAt(RATES.kyokai[client.prefecture] || [], premiumMonth);
-      if (!kr) {
-        for (const [k, l] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金']]) judge(k, l, D[k], null, '', { unknownReason: `${client.prefecture || '（都道府県未設定）'}の協会けんぽ料率が登録されていません。` });
-      } else if (noStd) {
+      // 給与は、従業員の等級で協会けんぽの「保険料額表」を引く（賞与は標準賞与額×料率で計算）
+      const tb = isBonus || noStd ? null : kenpoRow(client.prefecture, premiumMonth, stdH);
+      if (noStd) {
         for (const [k, l] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金']]) judge(k, l, D[k], null, '', { unknownReason: noStd });
+      } else if (!tb && !kr) {
+        for (const [k, l] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金']]) judge(k, l, D[k], null, '', { unknownReason: `${client.prefecture || '（都道府県未設定）'}の協会けんぽの保険料額表・料率が登録されていません。` });
       } else {
-        const h = shareRound(stdH, kr.health, 2, sr);
-        const c = careOn ? shareRound(stdH, kr.care, 2, sr) : 0;
-        const hc = shareRound(stdH, kr.health + (careOn ? kr.care : 0), 2, sr);
-        const s = supOn ? shareRound(stdH, sup.rate, 2, sr) : 0;
+        // 折半額（銭単位の整数）
+        let vH, vHC, vC, vS, src;
+        if (tb) {
+          vH = tb.h; vHC = careOn ? tb.hc : tb.h; vC = careOn ? tb.hc - tb.h : 0; vS = supOn ? (tb.s ?? 0) : 0;
+          src = `令和${tb.year - 2018}年度 協会けんぽ${client.prefecture} 保険料額表 第${tb.grade}等級（標準報酬月額 ${fmt(stdH)}円）`;
+        } else {
+          vH = (stdH * kr.health) / 2000; vC = careOn ? (stdH * kr.care) / 2000 : 0; vHC = careOn ? (stdH * (kr.health + kr.care)) / 2000 : vH; vS = supOn ? (stdH * sup.rate) / 2000 : 0;
+          src = `${baseNote} × 料率（健康保険 ${pct(kr.health)}${careOn ? `・介護 ${pct(kr.care)}` : ''}${supOn ? `・支援金 ${pct(sup.rate)}` : ''}）÷ 2`;
+        }
+        const tail = `（${siLabel}、端数は${roundNote(sr)}）`;
+        const h = roundSen(vH, sr), c = roundSen(vC, sr), hc = roundSen(vHC, sr), s = roundSen(vS, sr);
         const careUnknown = !ageKnown;
         const careSeparate = isNum(D.care);
         // 健康保険料に子ども・子育て支援金は含めない（支援金は別に検算）。
@@ -232,21 +266,22 @@ export function verify(client, emp, slip, ctx = {}) {
         const slipGroup = sum([D.health, D.care]);
         const okGroups = [h + c, hc];
         const groupOk = !careUnknown && okGroups.includes(slipGroup) && isNum(D.health);
-        const rateNote = `${siLabel}／${client.prefecture} 健康保険料率 ${pct(kr.health)}${careOn ? `・介護 ${pct(kr.care)}` : ''}（労使折半、端数は${roundNote(sr)}）`;
-        const healthExp = careSeparate || !careOn ? h : hc;
+        const healthOnly = careSeparate || !careOn;
+        const healthExp = healthOnly ? h : hc;
         exp.health = healthExp; exp.care = careSeparate ? c : 0; exp.support = s;
         if (groupOk) {
           // 合計で一致：介護保険料を別欄にするか健康保険料に含めるかの違いは正常
           exp.health = D.health; exp.care = isNum(D.care) ? D.care : 0;
-          judge('health', careSeparate || !careOn ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, D.health, `${baseNote} × ${rateNote}。計算値：健保 ${exact(stdH, kr.health)}${careOn ? `／介護 ${exact(stdH, kr.care)}` : ''}（支援金は含みません）`);
+          judge('health', healthOnly ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, D.health, `${src}：健康保険 折半額 ${sen(vH)}円${careOn ? `／健保＋介護 折半額 ${sen(vHC)}円` : ''}（支援金は含みません）${tail}`);
           if (careSeparate) judge('care', '介護保険料', D.care, D.care, '健康保険料との合計で一致しています。');
         } else {
-          judge('health', careSeparate || !careOn ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, careUnknown ? null : healthExp,
-            `${baseNote} × ${careSeparate || !careOn ? pct(kr.health) : pct(kr.health + kr.care)} ÷ 2 = ${exact(stdH, careSeparate || !careOn ? kr.health : kr.health + kr.care)}円 → ${fmt(healthExp)}円（${rateNote}）`, { unknownReason: noAge, alts: altsOf(stdH, careSeparate || !careOn ? kr.health : kr.health + kr.care, 2, sr) });
-          if (careSeparate || careUnknown) judge('care', '介護保険料', D.care, careUnknown ? null : c, careOn ? `${baseNote} × ${pct(kr.care)} ÷ 2 = ${exact(stdH, kr.care)}円 → ${fmt(c)}円` : '40歳未満または65歳以上のため介護保険料はかかりません。', { unknownReason: noAge, alts: careOn ? altsOf(stdH, kr.care, 2, sr) : null });
+          const v = healthOnly ? vH : vHC;
+          judge('health', healthOnly ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, careUnknown ? null : healthExp,
+            `${src}：${healthOnly ? '健康保険' : '健保＋介護'} 折半額 ${sen(v)}円 → ${fmt(healthExp)}円${tail}`, { unknownReason: noAge, alts: altsSen(v, sr) });
+          if (careSeparate || careUnknown) judge('care', '介護保険料', D.care, careUnknown ? null : c, careOn ? `${src}：介護保険 折半額 ${sen(vC)}円 → ${fmt(c)}円${tb ? '（健保＋介護の折半額から健保の折半額を引いた額）' : ''}` : '40歳未満または65歳以上のため介護保険料はかかりません。', { unknownReason: noAge, alts: careOn ? altsSen(vC, sr) : null });
         }
         // 子ども・子育て支援金（健康保険料とは別に検算）
-        judge('support', '子ども・子育て支援金', D.support, s, supOn ? `${baseNote} × ${pct(sup.rate)} ÷ 2 = ${exact(stdH, sup.rate)}円 → ${fmt(s)}円（令和8年4月分から）` : `${siLabel}は支援金の対象外です（令和8年4月分から）。`, { alts: supOn ? altsOf(stdH, sup.rate, 2, sr) : null });
+        judge('support', '子ども・子育て支援金', D.support, s, supOn ? `${src}：子ども・子育て支援金 折半額 ${sen(vS)}円 → ${fmt(s)}円（令和8年4月分から）` : `${siLabel}は支援金の対象外です（令和8年4月分から）。`, { alts: supOn ? altsSen(vS, sr) : null });
       }
     }
 

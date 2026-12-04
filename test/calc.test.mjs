@@ -129,8 +129,7 @@ test('検算: 健康保険料に支援金を含めた明細は「要修正」（
   const h = r.checks.find((c) => c.key === 'health');
   assert.equal(h.status, 'fix');
   assert.equal(h.expected, 14392);
-  assert.match(h.basis, /健康保険料率 10\.28%/);
-  assert.doesNotMatch(h.basis, /支援金 0/);
+  assert.match(h.basis, /保険料額表 第21等級/);
 });
 
 test('検算: 基本給は検算しない', () => {
@@ -183,4 +182,21 @@ test('検算: 賞与（国税庁設例と同じ前月給与・扶養2人）', ()
   assert.equal(r.checks.find((c) => c.key === 'health').expected, hc);
   const si = hc + 637 + 50691 + 2770;
   assert.equal(r.expected.incomeTax, Math.floor(((554000 - si) * 2042) / 100000));
+});
+
+test('検算: 健康保険・支援金は等級から保険料額表を引く（料率未登録の支部でも可）', async () => {
+  const { kenpoRow } = await import('../app/js/calc.js');
+  const t = kenpo['東京'].grades.find((g) => g.standard === 280000);
+  const row = kenpoRow('東京', '2026-10', 280000);
+  assert.equal(row.grade, 21);
+  assert.equal(row.h, Math.round(t.healthHalf * 100));
+  assert.equal(row.s, Math.round(t.supportHalf * 100));
+  // 東京の協会けんぽ（rates.jsに料率なし）でも、表から健康保険・支援金を検算できる
+  const r = verify({ ...client, prefecture: '東京' }, { ...emp, birthDate: '1990-01-01' }, { ...goodSlip(), deductions: { ...goodSlip().deductions, health: 1, care: null } });
+  const h = r.checks.find((c) => c.key === 'health');
+  assert.equal(h.expected, Math.floor(t.healthHalf) + (t.healthHalf % 1 > 0.5 ? 1 : 0));
+  assert.match(h.basis, /協会けんぽ東京 保険料額表 第21等級/);
+  assert.equal(r.checks.find((c) => c.key === 'support').basis.includes('保険料額表'), true);
+  // 表のない年度（令和7年度：2026年2月分）は料率で計算
+  assert.equal(kenpoRow('北海道', '2026-02', 280000), null);
 });

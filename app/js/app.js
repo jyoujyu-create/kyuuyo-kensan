@@ -14,7 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
-const APP_VERSION = '2026-12-04 第6版';
+const APP_VERSION = '2026-12-04 第7版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -340,7 +340,7 @@ function renderMaster() {
     <p class="muted full">端数処理の「法定」は、給与から控除する場合の原則（50銭以下切捨て・50銭超切上げ）です。会社と従業員の特約・慣習で四捨五入や切捨てにしている場合は合わせてください。</p>
     <label class="full">メモ<textarea name="memo" rows="2">${esc(c.memo)}</textarea></label>
     <div class="row full"><button class="primary" type="submit">顧問先を保存</button><button type="button" id="delClientBtn">この顧問先を削除</button></div>`;
-  $('#empList').innerHTML = c.employees.length ? c.employees.map((e) => `<div class="list-item"><span>${esc(e.name)}　<span class="muted">${e.payType === 'hourly' ? `時給${yen(e.hourlyWage)}円` : `月給${yen(e.baseSalary)}円`}／標準報酬${yen(e.standardMonthly)}円／${e.taxColumn || '甲乙未設定'}${e.taxColumn === '甲' ? `・扶養${e.dependents ?? '?'}人` : ''}${missingOf(e).length ? `<br><span class="err">未登録：${missingOf(e).join('・')}</span>` : ''}</span></span><button data-id="${e.id}" class="edit-emp">編集</button></div>`).join('') : '<p class="muted">まだ登録がありません。</p>';
+  $('#empList').innerHTML = c.employees.length ? c.employees.map((e) => `<div class="list-item"><span>${esc(e.name)}　<span class="muted">${e.payType === 'hourly' ? `時給${yen(e.hourlyWage)}円` : `月給${yen(e.baseSalary)}円`}／${e.standardMonthly ? `健保${RATES.healthGrades.indexOf(e.standardMonthly) + 1}等級（${yen(e.standardMonthly)}円）` : '等級未登録'}／${e.taxColumn || '甲乙未設定'}${e.taxColumn === '甲' ? `・扶養${e.dependents ?? '?'}人` : ''}${missingOf(e).length ? `<br><span class="err">未登録：${missingOf(e).join('・')}</span>` : ''}</span></span><button data-id="${e.id}" class="edit-emp">編集</button></div>`).join('') : '<p class="muted">まだ登録がありません。</p>';
   $('#empForm').hidden = true;
 }
 $('#mClientSel').addEventListener('change', renderMaster);
@@ -350,7 +350,7 @@ function missingOf(e) {
   const m = [];
   if (!e.birthDate) m.push('生年月日');
   if (e.shaho === null || e.shaho === undefined) m.push('社会保険の加入');
-  if (e.shaho && !e.standardMonthly) m.push('標準報酬月額');
+  if (e.shaho && !e.standardMonthly) m.push('健康保険の等級');
   if (e.koyo === null || e.koyo === undefined) m.push('雇用保険の加入');
   if (!e.taxColumn) m.push('甲欄・乙欄');
   if (e.taxColumn === '甲' && (e.dependents === null || e.dependents === undefined)) m.push('扶養人数');
@@ -370,7 +370,7 @@ $('#empCsv').addEventListener('change', async (ev) => {
     const r = mergeEmployees(c.employees, employees, uid);
     await store.save();
     renderMaster();
-    $('#importMsg').innerHTML = `<p>${r.added}名を追加、${r.updated}名を更新しました。標準報酬月額・社会保険／雇用保険の加入・住民税は各従業員の「編集」で入力してください。</p>`
+    $('#importMsg').innerHTML = `<p>${r.added}名を追加、${r.updated}名を更新しました。健康保険の等級・社会保険／雇用保険の加入・住民税は各従業員の「編集」で入力してください。</p>`
       + warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('');
   } catch (err) { $('#importMsg').innerHTML = `<p class="err">${esc(err.message)}</p>`; }
   ev.target.value = '';
@@ -414,7 +414,7 @@ function editEmp(id) {
     <label>時給<input name="hourlyWage" inputmode="numeric" value="${v(e.hourlyWage)}"></label>
     <label class="full">毎月決まった手当（1行に「名前:金額」）<textarea name="fixedAllowances" rows="2" placeholder="資格手当:10000">${esc((e.fixedAllowances || []).map((a) => `${a.name}:${a.amount}`).join('\n'))}</textarea></label>
     <label>社会保険（健保・厚年）<select name="shaho">${tri(e.shaho)}</select></label>
-    <label>標準報酬月額<select name="standardMonthly"><option value="">未登録</option>${RATES.healthGrades.map((g, i) => `<option value="${g}" ${g === e.standardMonthly ? 'selected' : ''}>${i + 1}等級　${yen(g)}円</option>`).join('')}</select></label>
+    <label>健康保険の等級（標準報酬月額）<select name="standardMonthly"><option value="">未登録</option>${RATES.healthGrades.map((g, i) => `<option value="${g}" ${g === e.standardMonthly ? 'selected' : ''}>${i + 1}等級　${yen(g)}円</option>`).join('')}</select></label>
     <label>健康保険料（国保組合等の定額の場合のみ）<input name="healthFixed" inputmode="numeric" value="${v(e.healthFixed)}"></label>
     <label>雇用保険<select name="koyo">${tri(e.koyo)}</select></label>
     <label>源泉 甲欄・乙欄<select name="taxColumn"><option value="">未設定</option><option ${e.taxColumn === '甲' ? 'selected' : ''}>甲</option><option ${e.taxColumn === '乙' ? 'selected' : ''}>乙</option></select></label>

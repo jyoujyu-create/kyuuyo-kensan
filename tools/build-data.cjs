@@ -99,4 +99,20 @@ if (kenpoFile) {
   fs.mkdirSync(path.dirname(fx), { recursive: true });
   fs.writeFileSync(fx, JSON.stringify(fixture));
   console.log('協会けんぽ', Object.keys(fixture).length, '支部 ->', fx);
+
+  // アプリ用：等級 → 標準報酬月額、支部ごとの折半額（健保・健保＋介護・支援金）
+  const r2 = (v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : null);
+  const any = Object.values(fixture)[0];
+  const app = {
+    year: Number(year),
+    from: `${year}-03`, // 協会けんぽは3月分（4月納付分）から新年度の料率
+    grades: any.grades.map((g) => [Number(String(g.grade).match(/^\d+/)[0]), g.standard]),
+    prefectures: Object.fromEntries(Object.entries(fixture).map(([p, v]) => [p, v.grades.map((g) => [r2(g.healthHalf), r2(g.healthCareHalf), r2(g.supportHalf)])])),
+  };
+  const out = path.join(root, 'app', 'data', `kenpo-${year}.js`);
+  fs.writeFileSync(out, `// 協会けんぽ 健康保険・厚生年金保険の保険料額表（令和${year - 2018}年度）から自動作成
+// grades: [等級, 標準報酬月額]／prefectures: 支部ごとに等級順の [健康保険 折半額, 健保＋介護 折半額, 子ども・子育て支援金 折半額]
+export default ${JSON.stringify(app)};
+`);
+  console.log('アプリ用 料額表 ->', out);
 }
