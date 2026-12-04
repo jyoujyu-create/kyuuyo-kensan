@@ -14,7 +14,7 @@ const toHours = (v) => { const m = String(v ?? '').trim().match(/^(\d+)\s*(?::|�
 const toNum = (v) => { const s = String(v ?? '').replace(/[,，\s]/g, ''); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const DB = () => store.db;
-const APP_VERSION = '2026-12-04 第7版';
+const APP_VERSION = '2026-12-04 第8版';
 
 let current = null;   // 確認中の読み取り内容 { kind, payDate, closingDate, employees:[...], warnings:[] }
 let lastResults = null;
@@ -442,6 +442,10 @@ $('#empForm').addEventListener('submit', async (ev) => {
   const i = c.employees.findIndex((x) => x.id === e.id);
   if (i >= 0) c.employees[i] = e; else c.employees.push(e);
   await store.save(); renderMaster();
+});
+// 等級を選んだら、社会保険が「未登録」なら「加入」にする
+$('#empForm').addEventListener('change', (ev) => {
+  if (ev.target.name === 'standardMonthly' && ev.target.value && ev.target.form.shaho.value === '') ev.target.form.shaho.value = '1';
 });
 $('#empForm').addEventListener('click', async (ev) => {
   if (ev.target.id === 'cancelEmp') $('#empForm').hidden = true;

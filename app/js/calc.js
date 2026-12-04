@@ -191,12 +191,18 @@ export function verify(client, emp, slip, ctx = {}) {
   // 他の端数処理で計算した値（「端数処理の違いだけ」を見分けるため）
   const altsOf = (base, pcm, div, mode) => ROUNDING.filter((m) => m !== mode).map((m) => ({ mode: m, value: shareRound(base, pcm, div, m) }));
 
-  if (emp.shaho === null || emp.shaho === undefined) {
+  // 社会保険の加入が「未登録」でも、健康保険の等級が登録されていれば「加入」として検算する
+  let shaho = emp.shaho;
+  if ((shaho === null || shaho === undefined) && isNum(emp.standardMonthly) && client.kenpo !== 'fixed') {
+    shaho = true;
+    notes.push('社会保険の加入状況は未登録ですが、健康保険の等級が登録されているので「加入」として検算しました。');
+  }
+  if (shaho === null || shaho === undefined) {
     for (const [k, label] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金'], ['pension', '厚生年金保険料']]) {
       exp[k] = null;
       if (k !== 'care' || isNum(D.care)) judge(k, label, D[k], null, '', { unknownReason: '社会保険の加入状況が未登録のため判定できません（従業員の登録で「加入」か「未加入」を選んでください）。' });
     }
-  } else if (!emp.shaho) {
+  } else if (!shaho) {
     for (const [k, label] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金'], ['pension', '厚生年金保険料']]) {
       exp[k] = 0;
       judge(k, label, D[k], 0, '社会保険未加入として登録されています。');
@@ -269,7 +275,18 @@ export function verify(client, emp, slip, ctx = {}) {
         const healthOnly = careSeparate || !careOn;
         const healthExp = healthOnly ? h : hc;
         exp.health = healthExp; exp.care = careSeparate ? c : 0; exp.support = s;
-        if (groupOk) {
+        if (careUnknown) {
+          // 生年月日が未登録：介護保険の対象（40～64歳）か分からないので、両方の金額を出して照合する
+          const vHCx = tb ? tb.hc : kr ? (stdH * (kr.health + kr.care)) / 2000 : null;
+          const hNo = h, hWith = vHCx === null ? null : roundSen(vHCx, sr), cWith = vHCx === null ? null : roundSen(vHCx - vH, sr);
+          const match = slipGroup === hNo ? 'なし' : hWith !== null && (slipGroup === hWith || slipGroup === hNo + cWith) ? 'あり' : null;
+          const both = `介護保険なし（40歳未満・65歳以上）${fmt(hNo)}円／介護保険あり（40～64歳）${fmt(hWith)}円`;
+          const ck = judge('health', careSeparate ? '健康保険料' : '健康保険料（介護保険料を含む場合あり）', D.health, match ? D.health : null,
+            `生年月日が未登録のため介護保険の対象か確定できません。${src}：${both}。${match ? `資料の金額は「介護保険${match}」の金額と一致します。` : '資料の金額はどちらとも一致しません。'}生年月日を登録してください${tail}`, { internal: true, unknownReason: `生年月日が未登録のため介護保険の対象か確定できません。${src}：${both}。資料の金額はどちらとも一致しません。生年月日を登録してください。` });
+          ck.status = 'check'; ck.internal = true;
+          if (careSeparate) { const cc = judge('care', '介護保険料', D.care, match ? D.care : null, '生年月日が未登録のため、健康保険料との合計で照合しました。', { internal: true, unknownReason: '生年月日が未登録のため介護保険の対象か判定できません。' }); cc.status = 'check'; cc.internal = true; }
+          exp.health = match ? D.health : null; exp.care = match && careSeparate ? D.care : 0;
+        } else if (groupOk) {
           // 合計で一致：介護保険料を別欄にするか健康保険料に含めるかの違いは正常
           exp.health = D.health; exp.care = isNum(D.care) ? D.care : 0;
           judge('health', healthOnly ? '健康保険料' : '健康保険料（介護保険料を含む）', D.health, D.health, `${src}：健康保険 折半額 ${sen(vH)}円${careOn ? `／健保＋介護 折半額 ${sen(vHC)}円` : ''}（支援金は含みません）${tail}`);
@@ -287,7 +304,13 @@ export function verify(client, emp, slip, ctx = {}) {
 
     // 厚生年金
     if (noStd) { judge('pension', '厚生年金保険料', D.pension, null, '', { unknownReason: noStd }); exp.pension = null; }
-    else if (!ageKnown) { judge('pension', '厚生年金保険料', D.pension, null, '', { unknownReason: noAge }); exp.pension = null; }
+    else if (!ageKnown) {
+      const pr = rateAt(RATES.pension, premiumMonth);
+      const p = shareRound(stdP, pr.rate, 2, sr);
+      const ck = judge('pension', '厚生年金保険料', D.pension, p, `生年月日が未登録のため、70歳未満として計算しました。${isBonus ? '標準賞与額' : '標準報酬月額'} ${fmt(stdP)}円 × ${pct(pr.rate)} ÷ 2 = ${exact(stdP, pr.rate)}円 → ${fmt(p)}円（${siLabel}）。生年月日を登録してください`, { alts: altsOf(stdP, pr.rate, 2, sr) });
+      ck.status = 'check'; ck.internal = true;
+      exp.pension = D.pension === p ? p : null;
+    }
     else {
       const pr = rateAt(RATES.pension, premiumMonth);
       const p = pensionOn ? shareRound(stdP, pr.rate, 2, sr) : 0;

@@ -200,3 +200,24 @@ test('検算: 健康保険・支援金は等級から保険料額表を引く（
   // 表のない年度（令和7年度：2026年2月分）は料率で計算
   assert.equal(kenpoRow('北海道', '2026-02', 280000), null);
 });
+
+test('検算: 社会保険が未登録でも等級があれば「加入」として検算する', () => {
+  const r = verify(client, { ...emp, shaho: null }, goodSlip());
+  assert.equal(r.status, 'ok', JSON.stringify(r.checks.filter((c) => c.status !== 'ok'), null, 1));
+  assert.ok(r.notes.some((n) => n.includes('等級が登録されているので')));
+});
+
+test('検算: 生年月日が未登録でも等級から健保（介護あり・なし両方）と厚年の金額を出す', () => {
+  const s = goodSlip();
+  s.deductions.health = 14392 + 2268; delete s.deductions.care; // 介護込み
+  const r = verify(client, { ...emp, birthDate: null }, s);
+  const h = r.checks.find((c) => c.key === 'health');
+  assert.equal(h.status, 'check');
+  assert.equal(h.expected, 16660);
+  assert.match(h.basis, /介護保険なし（40歳未満・65歳以上）14,392円／介護保険あり（40～64歳）16,660円/);
+  assert.ok(h.internal); // 事務所の登録漏れなので返信文には載せない
+  const p = r.checks.find((c) => c.key === 'pension');
+  assert.equal(p.expected, 25620);
+  assert.equal(p.status, 'check');
+  assert.equal(r.checks.find((c) => c.key === 'incomeTax').status, 'ok'); // 社保が確定するので源泉税も検算できる
+});
