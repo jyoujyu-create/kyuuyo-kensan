@@ -1,13 +1,14 @@
 // 給与検算の計算エンジン（AIは使わず、公式の表と率だけで計算します）
 import RATES, { registeredHealthGrade } from '../data/rates.js';
 import TAX2026 from '../data/tax-2026.js';
+import TAX2027 from '../data/tax-2027.js';
 import KENPO2026 from '../data/kenpo-2026.js';
 
 // 年度ごとの協会けんぽ 保険料額表。新しい年度の表を作ったらここに追加します。
 export const KENPO_TABLES = { 2026: KENPO2026 };
 
 // 年ごとの源泉税額表。新しい年の表を作ったらここに追加します。
-export const TAX_TABLES = { 2026: TAX2026 };
+export const TAX_TABLES = { 2026: TAX2026, 2027: TAX2027 };
 
 export const STATUS = { ok: '正常', fix: '要修正', check: '要確認' };
 
@@ -68,6 +69,21 @@ function rateAt(list, month) {
   for (const r of list) if (r.from <= month) hit = r;
   return hit;
 }
+
+// 毎年度改定される料率（協会けんぽ＝3月分～、支援金・雇用保険＝4月～）。
+// 最新の行の翌年度に入ったのに新しい行が未登録なら、古い料率で計算せず expired を返す（公式発表後に rates.js へ追加）。
+export const RENEW_MONTH = { kyokai: '03', support: '04', koyo: '04' };
+export function yearlyRate(list, month, renewMonth) {
+  const hit = rateAt(list, month);
+  if (!hit) return { hit: null, expired: false };
+  const y = Number(hit.from.slice(0, 4)) + (hit.from.slice(5, 7) >= renewMonth ? 1 : 0);
+  const end = `${y}-${renewMonth}`;
+  return month >= end ? { hit: null, expired: true, last: hit, end } : { hit, expired: false };
+}
+const fiscalLabel = (month, renewMonth) => {
+  const y = Number(month.slice(0, 4)) - (month.slice(5, 7) < renewMonth ? 1 : 0);
+  return `令和${y - 2018}年度`;
+};
 
 // 年齢到達日（誕生日の前日）の属する月
 function reachMonth(birthDate, age) {
@@ -219,8 +235,9 @@ export function verify(client, emp, slip, ctx = {}) {
     const careOn = ageKnown && premiumMonth >= reachMonth(emp.birthDate, 40) && premiumMonth < reachMonth(emp.birthDate, 65);
     const healthOn = !ageKnown || premiumMonth < birthdayMonth(emp.birthDate, 75);
     const pensionOn = ageKnown && premiumMonth < reachMonth(emp.birthDate, 70);
-    const sup = rateAt(RATES.support, premiumMonth);
-    const supOn = healthOn && !!sup;
+    const supR = yearlyRate(RATES.support, premiumMonth, RENEW_MONTH.support);
+    const sup = supR.hit;
+    let supOn = healthOn && !!sup;
 
     // 保険料の計算の元になる金額
     let stdH, stdP, baseNote;
@@ -248,11 +265,18 @@ export function verify(client, emp, slip, ctx = {}) {
       judge('health', '健康保険料（国保組合等・定額）', group, isBonus ? null : e, `登録されている定額保険料 ${fmt(e)}円と照合`, { unknownReason: isBonus ? '国保組合等の賞与保険料は組合の規定を確認してください。' : '定額保険料が登録されていません。' });
       exp.health = isBonus ? null : e; exp.care = 0; exp.support = 0;
     } else {
-      const kr = rateAt(RATES.kyokai[client.prefecture] || [], premiumMonth);
+      const krR = yearlyRate(RATES.kyokai[client.prefecture] || [], premiumMonth, RENEW_MONTH.kyokai);
+      const kr = krR.hit;
       // 給与は、従業員の等級で協会けんぽの「保険料額表」を引く（賞与は標準賞与額×料率で計算）
       const tb = isBonus || noStd ? null : kenpoRow(client.prefecture, premiumMonth, stdH);
+      // 保険料額表に支援金の欄があれば、支援金率の行が未登録でもその額を使う
+      const supUnknown = healthOn && supR.expired && !(tb && tb.s != null);
+      if (healthOn && supR.expired && tb && tb.s != null) supOn = true;
       if (noStd) {
         for (const [k, l] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金']]) judge(k, l, D[k], null, '', { unknownReason: noStd });
+      } else if (!tb && !kr && krR.expired) {
+        const why = `${fiscalLabel(premiumMonth, RENEW_MONTH.kyokai)}（${premiumMonth}分～）の協会けんぽ${client.prefecture}の保険料額表・料率が未登録です。古い料率では計算しません（公式発表後に保険料額表と料率を追加してください）。`;
+        for (const [k, l] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金']]) judge(k, l, D[k], null, '', { unknownReason: why });
       } else if (!tb && !kr) {
         for (const [k, l] of [['health', '健康保険料'], ['care', '介護保険料'], ['support', '子ども・子育て支援金']]) judge(k, l, D[k], null, '', { unknownReason: `${client.prefecture || '（都道府県未設定）'}の協会けんぽの保険料額表・料率が登録されていません。` });
       } else {
@@ -300,7 +324,8 @@ export function verify(client, emp, slip, ctx = {}) {
           if (careSeparate || careUnknown) judge('care', '介護保険料', D.care, careUnknown ? null : c, careOn ? `${src}：介護保険 折半額 ${sen(vC)}円 → ${fmt(c)}円${tb ? '（健保＋介護の折半額から健保の折半額を引いた額）' : ''}` : '40歳未満または65歳以上のため介護保険料はかかりません。', { unknownReason: noAge, alts: careOn ? altsSen(vC, sr) : null });
         }
         // 子ども・子育て支援金（健康保険料とは別に検算）
-        judge('support', '子ども・子育て支援金', D.support, s, supOn ? `${src}：子ども・子育て支援金 折半額 ${sen(vS)}円 → ${fmt(s)}円（令和8年4月分から）` : `${siLabel}は支援金の対象外です（令和8年4月分から）。`, { alts: supOn ? altsSen(vS, sr) : null });
+        if (supUnknown) { exp.support = null; judge('support', '子ども・子育て支援金', D.support, null, '', { unknownReason: `${fiscalLabel(premiumMonth, RENEW_MONTH.support)}（${premiumMonth}分～）の子ども・子育て支援金率が未登録です。古い料率では計算しません（公式発表後に rates.js の support へ追加してください）。` }); }
+        else judge('support', '子ども・子育て支援金', D.support, s, supOn ? `${src}：子ども・子育て支援金 折半額 ${sen(vS)}円 → ${fmt(s)}円（令和8年4月分から）` : `${siLabel}は支援金の対象外です（令和8年4月分から）。`, { alts: supOn ? altsSen(vS, sr) : null });
       }
     }
 
@@ -334,7 +359,12 @@ export function verify(client, emp, slip, ctx = {}) {
   } else {
     const closeMonth = ym(slip.closingDate || slip.payDate);
     const list = RATES.koyo[client.koyoType || '一般'];
-    const kr = rateAt(list, closeMonth);
+    const kR = yearlyRate(list, closeMonth, RENEW_MONTH.koyo);
+    if (kR.expired) {
+      exp.employment = null;
+      judge('employment', '雇用保険料', D.employment, null, '', { unknownReason: `${fiscalLabel(closeMonth, RENEW_MONTH.koyo)}（${closeMonth}締めの賃金～）の雇用保険料率が未登録です。古い料率では計算しません（厚生労働省の発表後に rates.js の koyo へ追加してください。率が据え置きでも行を追加します）。` });
+    } else {
+    const kr = kR.hit;
     const e = shareRound(gross, kr.rate, 1, kr0);
     exp.employment = e;
     const prev = rateAt(list, addMonths(kr.from, -1));
@@ -344,6 +374,7 @@ export function verify(client, emp, slip, ctx = {}) {
       `${isBonus ? '賞与額' : '賃金総額（通勤手当を含む）'} ${fmt(gross)}円 × ${pct(kr.rate)} = ${(gross * kr.rate / 100000).toLocaleString('ja-JP')}円 → ${fmt(e)}円（端数は${roundNote(kr0)}）${slip.closingDate ? '' : '／締日不明のため支給日で料率を判定'}`
       + (boundary ? `。締日が${kr.from.slice(0, 4)}年3月以前なら旧料率 ${pct(prev.rate)} の ${fmt(oldVal)}円が正しいので、締日を確認してください。` : ''),
       { soft: boundary, alts: altsOf(gross, kr.rate, 1, kr0) });
+    }
   }
 
   // 端数処理の違いだけの項目は、資料の金額を正として以降の計算に使う

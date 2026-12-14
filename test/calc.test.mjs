@@ -57,6 +57,35 @@ test('月額表: 105,000円未満・740,000円以上の計算式', () => {
   assert.equal(monthlyTax(740000, '甲', 8, 2026), 26410 - 1610);
 });
 
+test('令和9年分 月額表: 公式Excelの全行・全欄（甲0～7人・乙）の境界値が一致する', () => {
+  const wb = X.readFile(fileURLToPath(new URL('../official/r9/01-07.xlsx', import.meta.url)));
+  // 令和9年分は先頭の「111,000円未満」の行にも番号があるため、未満欄が数値の行だけを比べる（111,000円未満は下の計算式テスト）
+  const rows = X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' }).filter((r) => typeof r[0] === 'number' && typeof r[2] === 'number');
+  assert.equal(rows.length, 228);
+  let n = 0;
+  for (const r of rows) {
+    for (const x of [r[1], r[2] - 1]) {
+      for (let d = 0; d <= 7; d++) { assert.equal(monthlyTax(x, '甲', d, 2027), r[3 + d], `${x}円 甲${d}人`); n++; }
+      assert.equal(monthlyTax(x, '乙', 0, 2027), r[11], `${x}円 乙`); n++;
+    }
+  }
+  assert.ok(n > 4000);
+});
+
+test('令和9年分 月額表: 111,000円未満・740,000円以上の計算式、賞与の算出率', () => {
+  assert.equal(monthlyTax(110999, '甲', 0, 2027), 0);
+  assert.equal(monthlyTax(264840, '甲', 0, 2027), 6470); // 令和8年分は 6,650円
+  assert.equal(monthlyTax(740000, '甲', 0, 2027), 71000);
+  assert.equal(monthlyTax(765432, '甲', 0, 2027), 76193); // 71,000 + 25,432×20.42%
+  assert.equal(monthlyTax(2000000, '甲', 0, 2027), 491552); // 377,200 + 280,000×40.84%
+  assert.equal(monthlyTax(750000, '乙', 0, 2027), 263084); // 259,000 + 10,000×40.84%
+  assert.equal(monthlyTax(2000000, '乙', 0, 2027), 787946); // 659,300 + 280,000×45.945%
+  assert.equal(monthlyTax(740000, '甲', 8, 2027), 25740 - 1610);
+  assert.equal(bonusRate(86999, '甲', 0, 2027), 0);
+  assert.equal(bonusRate(87000, '甲', 0, 2027), 2042);
+  assert.equal(bonusRate(224000, '乙', 0, 2027), 20420);
+});
+
 test('協会けんぽ 北海道 令和8年度 公式料額表（全50等級）と一致する', () => {
   const hk = kenpo['北海道'];
   const r8 = RATES.kyokai['北海道'].at(-1);
@@ -286,4 +315,84 @@ test('検算: 2026年12月25日支給の給与292,000円に登録済みの健保
     assert.equal(row.expected, null, key);
     if (key !== 'incomeTax') assert.match(row.basis, /等級未登録・要確認/);
   }
+});
+
+// ---- 支給日による税額表の自動選択・令和9年度の料率が未登録のときの扱い（架空データ） ----
+const atPay = (payDate, incomeTax) => {
+  const s = goodSlip();
+  s.payDate = payDate;
+  s.deductionTotal = s.deductionTotal - s.deductions.incomeTax + incomeTax;
+  s.deductions.incomeTax = incomeTax;
+  s.netPay = 268000 - s.deductionTotal;
+  return s;
+};
+const byKey = (r, k) => r.checks.find((c) => c.key === k);
+
+test('支給日で税額表を自動選択: 2026年12月支給は令和8年分、2027年1月支給は令和9年分', () => {
+  const after = 216058; // 社会保険料等控除後（goodSlip と同じ）
+  const r8 = monthlyTax(after, '甲', 1, 2026), r9 = monthlyTax(after, '甲', 1, 2027);
+  assert.equal(r8, 3300);
+  assert.notEqual(r8, r9);
+  const dec = verify(client, emp, atPay('2026-12-25', r8));
+  assert.equal(dec.status, 'ok', JSON.stringify(dec.checks.filter((c) => c.status !== 'ok'), null, 1));
+  assert.match(byKey(dec, 'incomeTax').basis, /令和8年分/);
+  const jan = verify(client, emp, atPay('2027-01-25', r9));
+  assert.equal(jan.status, 'ok', JSON.stringify(jan.checks.filter((c) => c.status !== 'ok'), null, 1));
+  assert.match(byKey(jan, 'incomeTax').basis, /令和9年分/);
+  // 2027年1月支給なのに令和8年分の税額で控除していれば「要修正」
+  const wrong = verify(client, emp, atPay('2027-01-25', r8));
+  assert.equal(byKey(wrong, 'incomeTax').status, 'fix');
+  assert.equal(byKey(wrong, 'incomeTax').diff, r9 - r8);
+});
+
+test('令和9年度の保険料額表・料率が未登録なら、古い料率で計算せず「要確認」（厚生年金は計算、源泉税は社保が確定しないため要確認）', () => {
+  // 2027年4月25日支給：保険料は3月分（協会けんぽ令和9年度）、雇用保険は4月締め（令和9年度）
+  const r = verify(client, emp, atPay('2027-04-25', monthlyTax(216058, '甲', 1, 2027)));
+  for (const k of ['health', 'care', 'support', 'employment']) {
+    const c = byKey(r, k);
+    assert.equal(c.status, 'check', k);
+    assert.equal(c.expected, null, k);
+    assert.match(c.basis, /令和9年度.*未登録/, k);
+    assert.equal(c.internal, true, k);
+  }
+  assert.equal(byKey(r, 'pension').status, 'ok');
+  assert.equal(byKey(r, 'incomeTax').status, 'check');
+  assert.match(byKey(r, 'incomeTax').basis, /社会保険料が確定しない/);
+  // 2027年3月25日支給（2月分保険料・3月締め）は令和8年度の料率のまま計算できる
+  const mar = verify(client, emp, atPay('2027-03-25', monthlyTax(216058, '甲', 1, 2027)));
+  assert.equal(mar.status, 'ok', JSON.stringify(mar.checks.filter((c) => c.status !== 'ok'), null, 1));
+});
+
+test('令和9年分 月額表: 甲欄・乙欄・扶養0～8人の境界（±1円）', () => {
+  // 境界の前後で税額表の行が切り替わること（111,000円・740,000円・1,720,000円）
+  assert.equal(monthlyTax(110999, '乙', 0, 2027), Math.floor((110999 * 3063) / 100000));
+  assert.equal(monthlyTax(111000, '甲', 0, 2027), 140);
+  assert.equal(monthlyTax(111000, '乙', 0, 2027), 4000);
+  assert.equal(monthlyTax(739999, '甲', 0, 2027), 70690);
+  assert.equal(monthlyTax(740000, '甲', 0, 2027), 71000);
+  assert.equal(monthlyTax(739999, '乙', 0, 2027), 257500);
+  assert.equal(monthlyTax(740000, '乙', 0, 2027), 259000);
+  assert.equal(monthlyTax(1719999, '乙', 0, 2027), 259000 + Math.floor((979999 * 40840) / 100000));
+  assert.equal(monthlyTax(1720000, '乙', 0, 2027), 659300);
+  assert.equal(monthlyTax(1720000, '甲', 7, 2027), 331940);
+  for (const x of [740000, 1720000]) assert.equal(monthlyTax(x, '甲', 9, 2027), monthlyTax(x, '甲', 7, 2027) - 1610 * 2);
+});
+
+test('支給日の年の変わり目: 12月31日は令和8年分、1月1日は令和9年分、賞与も支給日で表を選び円未満切捨て、2028年分は未登録で要確認', () => {
+  const after = 216058;
+  const r8 = monthlyTax(after, '甲', 1, 2026), r9 = monthlyTax(after, '甲', 1, 2027);
+  assert.match(byKey(verify(client, emp, atPay('2026-12-31', r8)), 'incomeTax').basis, /令和8年分/);
+  assert.match(byKey(verify(client, emp, atPay('2027-01-01', r9)), 'incomeTax').basis, /令和9年分/);
+  const bonus = (payDate) => verify(client, { ...emp, dependents: 2 }, {
+    kind: 'bonus', payDate, earnings: [{ name: '賞与', amount: 554000, type: 'bonus' }], grossTotal: 554000,
+    deductions: {}, otherDeductions: [],
+  }, { prevMonthAfterSI: 196616 });
+  const b8 = bonus('2026-12-10'), b9 = bonus('2027-01-15');
+  const a8 = b8.expected.afterSI, a9 = b9.expected.afterSI;
+  assert.equal(b8.expected.incomeTax, Math.floor((a8 * bonusRate(196616, '甲', 2, 2026)) / 100000));
+  assert.equal(b9.expected.incomeTax, Math.floor((a9 * bonusRate(196616, '甲', 2, 2027)) / 100000));
+  assert.match(byKey(b9, 'incomeTax').basis, /円未満切捨て/);
+  const y28 = byKey(verify(client, emp, atPay('2028-01-25', r9)), 'incomeTax');
+  assert.equal(y28.status, 'check');
+  assert.equal(y28.expected, null);
 });

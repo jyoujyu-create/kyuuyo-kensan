@@ -29,7 +29,8 @@ const steps = m
 // 各段階を超える部分に掛ける率（表の文言から読み取る）
 const kouRates = [];
 m.forEach((r) => {
-  const mm = String(r[3]).match(/^\s*([\d,]+)円を超える金額の([\d.]+)％に相当する金額を加算した金額/);
+  // 令和9年分の表は「…金額のう／ち740,000円を超える…」と文が2行に分かれるため、行頭の「ち」も許す
+  const mm = String(r[3]).match(/(?:^|\s|ち)([\d,]+)円を超える金額の([\d.]+)％に相当する金額を加算した金額/);
   if (mm) kouRates.push({ over: yen(mm[1]), pct: mm[2] });
 });
 const otsuRules = [];
